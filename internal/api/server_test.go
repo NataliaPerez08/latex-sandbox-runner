@@ -458,6 +458,65 @@ func TestTenantQuota(t *testing.T) {
 	waitState(t, ts, "tokB", second.ID, "cancelled")
 }
 
+func TestTenantQuotaBurst(t *testing.T) {
+	m := &mockExec{block: true}
+	ts, _ := newTestServer(t, m, func(c *Config) {
+		c.Tokens = map[string]string{"tokA": "tenant-a"}
+		c.Quota = 1
+		c.Concurrency = 2
+	})
+	// A burst of concurrent submissions must not slip past the quota:
+	// exactly one 202, the rest 429 (the disk-based count raced before).
+	bodies := make([]struct {
+		body  *bytes.Buffer
+		ctype string
+	}, 5)
+	for i := range bodies {
+		bodies[i].body, bodies[i].ctype = multipartBody(t, map[string]string{"main.tex": "x"})
+	}
+	var wg sync.WaitGroup
+	codes := make([]int, 5)
+	ids := make([]string, 5)
+	for i := range codes {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			r := doReq(t, "POST", ts.URL+"/v1/jobs", "tokA", bodies[i].body, bodies[i].ctype, "")
+			codes[i] = r.StatusCode
+			if r.StatusCode == http.StatusAccepted {
+				var v struct {
+					ID string `json:"id"`
+				}
+				json.NewDecoder(r.Body).Decode(&v)
+				ids[i] = v.ID
+			}
+			r.Body.Close()
+		}(i)
+	}
+	wg.Wait()
+	accepted, rejected := 0, 0
+	for _, c := range codes {
+		switch c {
+		case http.StatusAccepted:
+			accepted++
+		case http.StatusTooManyRequests:
+			rejected++
+		default:
+			t.Fatal("unexpected status:", c)
+		}
+	}
+	if accepted != 1 || rejected != 4 {
+		t.Fatalf("quota burst: accepted=%d rejected=%d", accepted, rejected)
+	}
+	// Drain the accepted job so the test server shuts down cleanly.
+	for _, id := range ids {
+		if id != "" {
+			doReq(t, "DELETE", ts.URL+"/v1/jobs/"+id, "tokA", nil, "", "").Body.Close()
+			waitState(t, ts, "tokA", id, "cancelled")
+		}
+	}
+}
+
 func TestMetrics(t *testing.T) {
 	ts, _ := newTestServer(t, &mockExec{}, nil)
 	_, id := submit(t, ts, map[string]string{"main.tex": "x"})

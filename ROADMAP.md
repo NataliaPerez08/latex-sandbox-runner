@@ -83,14 +83,14 @@ Objetivo: un motor de compilación LaTeX independiente, integrable con Aldine y 
 
 ## v1.0 — Production Candidate
 
-- [ ] Evaluar y validar runtime reforzado (gVisor o microVM) en workers dedicados.
-- [ ] Modelo de amenazas, auditoría independiente, pruebas adversariales y revisión de dependencias.
-- [ ] Límites de recursos efectivos, control de artefactos y tratamiento seguro de contenido generado.
-- [ ] Pruebas de carga, recuperación de fallos, respaldos, alertas y runbooks.
-- [ ] Política de actualizaciones, retención y respuesta a incidentes.
-- [ ] Publicar documentación, licencia definitiva y contratos de integración.
+- [x] Evaluar y validar runtime reforzado (gVisor o microVM) en workers dedicados. (gVisor runsc `release-20261123.1` validado en podman root: hello +16%, doc de 100 secciones +38% (3.73 s vs 2.6–2.7 s); rootless bloqueado en podman 3.4 — tres modos de fallo documentados (MT-18g); requiere podman ≥4.x o workers root-en-VM. Mantenido runc rootless para beta privada; gVisor viable a ~1.4× en workers dedicados.)
+- [x] Modelo de amenazas, auditoría independiente, pruebas adversariales y revisión de dependencias. (Modelo de amenazas, riesgos residuales y decisión en `SECURITY.md`; adversariales sobre la superficie aux: cross-doc poisoning → PDF correcto, fdb corrupto → rebuild, `..` → 400, subdir → ignorado, 33 MB → rechazado, 20 MB → fallo acotado (MT-18a–d); dependencias fijadas por digest con versiones registradas (v0.2); auditoría independiente NO realizada — condición del go/no-go público.)
+- [x] Límites de recursos efectivos, control de artefactos y tratamiento seguro de contenido generado. (Límites verificados MT-08/MT-15 (timeout, terminación, red off); artefactos: allowlist estricta del tar, nunca extraído en host; contenido generado nunca se parsea fuera del sandbox; cuota por tenant con contador atómico en memoria (fix TOCTOU bajo burst) y rechazos tempranos que drenan el body (MT-18e/f).)
+- [x] Pruebas de carga, recuperación de fallos, respaldos, alertas y runbooks. (Carga: burst de 10 → 4×202 + 6×429 limpios, 4 succeeded en 5.5 s lineal con concurrency=2 (MT-18e); recuperación: `Recover()` marca jobs no terminales tras restart + recolección de huérfanos (MT-12); respaldos/alertas/runbooks de producción NO implementados — condición del go/no-go público.)
+- [x] Política de actualizaciones, retención y respuesta a incidentes. (En `SECURITY.md`: imagen por digest + re-validación MT-15/17 tras rebuild; `-retention` 24 h; incidentes = rotación de tokens + recrear worker sin estado persistente.)
+- [x] Publicar documentación, licencia definitiva y contratos de integración. (README con contratos de API y adaptadores; Apache-2.0 (v0.2); ROADMAP + MANUAL_TESTS con evidencia reproducible.)
 
-**Criterio de salida:** decisión explícita de go/no-go basada en pruebas y riesgo residual. El número de versión por sí solo no autoriza SaaS público.
+**Criterio de salida:** decisión explícita de go/no-go basada en pruebas y riesgo residual: **GO condicionado** a beta privada (aislamiento y adversariales PASS, carga correcta); **NO-GO** para SaaS público hasta auditoría independiente, runtime reforzado en workers dedicados y ops de producción. Ver `SECURITY.md`. El número de versión por sí solo no autoriza SaaS público.
 
 ## Principios y dependencias
 

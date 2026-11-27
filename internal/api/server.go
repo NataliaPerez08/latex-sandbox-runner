@@ -50,6 +50,8 @@ type jobControl struct {
 	mu     sync.Mutex
 	// requested is set by DELETE to override the final state with cancelled.
 	requested bool
+	// tenant owns the quota slot released when the job goes terminal.
+	tenant string
 }
 
 type Server struct {
@@ -67,6 +69,8 @@ type Server struct {
 		mu     sync.Mutex
 		counts map[string]map[string]int // tenant -> state -> count
 	}
+	inflightMu sync.Mutex
+	inflight   map[string]int // tenant -> accepted-but-not-terminal jobs
 }
 
 func NewServer(base context.Context, cfg Config) *Server {
@@ -78,6 +82,7 @@ func NewServer(base context.Context, cfg Config) *Server {
 	}
 	s := &Server{cfg: cfg, base: base, queue: make(chan string, cfg.Queue)}
 	s.metrics.counts = map[string]map[string]int{}
+	s.inflight = map[string]int{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/jobs", s.handleSubmit)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.handleGet)
@@ -207,9 +212,16 @@ func (s *Server) ownJob(w http.ResponseWriter, r *http.Request) *runner.Job {
 	return j
 }
 
+// drainBody reads what the client is still sending (bounded) so an early
+// rejection is delivered as a clean response instead of a reset mid-upload.
+func drainBody(r *http.Request) {
+	io.Copy(io.Discard, io.LimitReader(r.Body, 64<<20))
+}
+
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	tenant := tenantFrom(r)
 	if !s.allowSubmit() {
+		drainBody(r)
 		writeError(w, http.StatusTooManyRequests, "submission rate limit exceeded")
 		return
 	}
@@ -220,11 +232,29 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.cfg.Quota > 0 && s.tenantActive(tenant) >= s.cfg.Quota {
-		writeError(w, http.StatusTooManyRequests, "tenant quota exceeded")
-		return
+	// Quota counts accepted-but-not-terminal jobs in memory: a disk-based
+	// count loses races against concurrent submissions (all pass the check
+	// before any state is persisted).
+	accepted := false
+	if s.cfg.Quota > 0 {
+		s.inflightMu.Lock()
+		if s.inflight[tenant] >= s.cfg.Quota {
+			s.inflightMu.Unlock()
+			drainBody(r)
+			writeError(w, http.StatusTooManyRequests, "tenant quota exceeded")
+			return
+		}
+		s.inflight[tenant]++
+		s.inflightMu.Unlock()
+		// Any rejection below must give the slot back.
+		defer func() {
+			if !accepted {
+				s.inflightDone(tenant)
+			}
+		}()
 	}
 	if len(s.queue) >= cap(s.queue) {
+		drainBody(r)
 		writeError(w, http.StatusServiceUnavailable, "queue full")
 		return
 	}
@@ -271,27 +301,23 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	ctl := &jobControl{}
+	ctl := &jobControl{tenant: tenant}
 	ctl.ctx, ctl.cancel = context.WithCancel(s.base)
 	s.controls.Store(job.ID, ctl)
+	accepted = true
 	s.queue <- job.ID
 	w.Header().Set("Location", "/v1/jobs/"+job.ID)
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": job.ID})
 }
 
-// tenantActive counts queued, preparing and running jobs of one tenant.
-func (s *Server) tenantActive(tenant string) int {
-	jobs, err := s.cfg.Jobs.List(context.Background())
-	if err != nil {
-		return 0
+// inflightDone releases a quota slot when a job reaches a terminal state.
+func (s *Server) inflightDone(tenant string) {
+	s.inflightMu.Lock()
+	s.inflight[tenant]--
+	if s.inflight[tenant] <= 0 {
+		delete(s.inflight, tenant)
 	}
-	n := 0
-	for _, j := range jobs {
-		if j.Tenant == tenant && !terminal(j.State) {
-			n++
-		}
-	}
-	return n
+	s.inflightMu.Unlock()
 }
 
 // receive writes multipart files into dst under the input limits and returns
@@ -506,6 +532,9 @@ func (s *Server) runJob(id string) {
 		return
 	}
 	ctl := c.(*jobControl)
+	if s.cfg.Quota > 0 {
+		defer s.inflightDone(ctl.tenant)
+	}
 	defer func() {
 		ctl.cancel()
 		s.controls.Delete(id)

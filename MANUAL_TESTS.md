@@ -336,3 +336,22 @@ Hallazgo crítico: el copyback de aux solo ocurre en compiles con éxito. El `fd
 Criterio de salida v0.7 cumplido: mejora medida (4.4×) sin regresiones de aislamiento ni consistencia.
 
 Referencia de opciones de runtime: https://docs.podman.io/en/stable/markdown/podman-run.1.html
+
+## MT-18 — Adversariales, carga y runtime reforzado (2026-11-28)
+
+Mismo stack que MT-16/17. Adversariales vía multipart directo al API (aux fabricados); carga vía burst de 10 submits concurrentes (doc de 100 secciones, config default: quota=4, concurrency=2, queue=64, rate=60/min).
+
+Hallazgos de la prueba de carga (fixeados en esta sesión): (1) la cuota por tenant contaba en disco y perdía la carrera contra submits concurrentes — 10/10 aceptados con quota=4; ahora es un contador en memoria con check+inc atómicos y release al llegar a estado terminal (`TestTenantQuotaBurst`). (2) Los rechazos tempranos (rate/quota/queue) respondían sin drenar el body → el cliente recibía ECONNRESET a mitad del upload en vez del 429/503 (cebo de retries); ahora `drainBody` (tope 64 MB) entrega el estado limpio.
+
+| Paso | Resultado | Evidencia |
+|---|---|---|
+| MT-18a Aux cross-doc | PASS | Fuentes de doc B + aux y PDF del doc A → `succeeded`, PDF = "Doc B DIFFERENT content." (los checksums de fdb_latexmk fuerzan rerun; el estado inyectado no puede servir contenido ajeno). |
+| MT-18b fdb corrupto | PASS | `output.fdb_latexmk` = basura binaria + PDF ajeno → `succeeded` (latexmk descarta el fdb inválido y reconstruye). |
+| MT-18c Nombres hostiles | PASS | `output.aux/../evil` → 400 en upload (cleanName); `sub/output.aux` → aceptado pero ignorado por el move loop (solo matchea `output.*` en raíz). |
+| MT-18d Tamaños | PASS | aux de 33 MB → 400 (límite de input 32 MB); aux de 20 MB de basura → `failed` acotado con `output.log`/`compile.log` (auto-DoS del propio tenant, sin romper límites ni colgar el worker). |
+| MT-18e Carga | PASS | Burst de 10: 4×202 + 6×429 limpios (0 RST), 4 succeeded en 5.5 s (lineal con concurrency=2). Re-burst post-fix: idéntico. |
+| MT-18f Quota TOCTOU | PASS | Pre-fix: 10/10 aceptados (contador en disco perdía la carrera). Post-fix: contador en memoria atómico → 4/10; `TestTenantQuotaBurst` verde. |
+| MT-18g gVisor | EVAL | runsc `release-20261123.1` en podman ROOT: FUNCIONA — hello 0.72 s vs runc 0.62 s (+16%), doc 100 secciones 3.73 s vs 2.62–2.72 s (+38%). Rootless: BLOQUEADO en podman 3.4 (systemd cgroups → auth requerida; cgroupfs → EPERM en cgroup.subtree_control; `--cgroups=disabled` → "not compatible with runsc"; symlink crun→runsc → EPERM chown cgroup.procs). Requiere podman ≥4.x o workers root-en-VM. |
+| MT-18h Contratos | PASS | `go vet`, `gofmt`, `go test ./...` OK; chain web→CLSI→adaptador→API re-verificado post-restart (`status:success`, aux en outputFiles). |
+
+Criterio de salida v1.0: decisión go/no-go explícita en `SECURITY.md` (GO condicionado a beta privada; NO-GO para SaaS público).
