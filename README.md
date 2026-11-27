@@ -1,0 +1,67 @@
+# LaTeX Sandbox Runner — v0.1 (prototipo local)
+
+CLI en Go sin dependencias externas. Compila un proyecto local estable con `main.tex` usando un contenedor efímero rootless Podman. No es un servicio público ni una certificación de seguridad.
+
+## Requisitos y ejecución en Arch Linux
+
+```bash
+sudo pacman -S --needed go podman
+podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'
+# Debe imprimir: true v2
+podman build -t localhost/latex-sandbox-runner:dev -f Containerfile .
+go test -v ./...
+go vet ./...
+go build -o latex-sandbox-runner .
+./latex-sandbox-runner -input examples/hello -output ./result-hello
+ls -l result-hello
+```
+
+Ejecutar sin sudo. Si Podman falla, revisar /etc/subuid, /etc/subgid, sesión systemd de usuario y delegación cgroups v2. No desactivar los controles para hacer pasar la prueba. El directorio de resultados debe ser nuevo y estar fuera del proyecto de entrada. La imagen es de desarrollo, con paquetes de Debian bookworm; no está fijada por digest. Construir la imagen requiere Internet; compilar no.
+
+## Diseño
+
+1. Copia local de archivos regulares (32 MiB, 512 entradas, sin .git ni enlaces simbólicos). Se presupone un directorio estable controlado por el operador: no es un snapshot atómico ni un importador de archivos hostiles.
+2. Podman rootless local, sin red, sin proxy heredado, sin capabilities, sin escalada, raíz solo lectura, entrada de solo lectura, sin socket de gestión y sin volumen de salida escribible en el host.
+3. Compilación pdfLaTeX + latexmk, sin shell escape y sin archivos RC automáticos. El trabajo usa tmpfs de 512 MiB y /tmp de 64 MiB; límite 1 GiB RAM/swap combinado, 1 CPU, 128 procesos, timeout del runtime 120 s, plazo de cliente 135 s (más limpieza).
+4. El contenedor exporta un tar por stdout; Go limita el flujo a 32 MiB y stderr a 1 MiB, permite cuatro nombres fijos de archivos regulares, rechaza rutas y enlaces, y escribe en un nuevo directorio privado. Los PDF, logs y SyncTeX siguen siendo contenido no confiable; no se garantiza que sean seguros para abrir/procesar.
+5. Se intenta eliminar el contenedor al finalizar, también al recibir SIGINT/SIGTERM. Un cierre abrupto (SIGKILL) del host/CLI puede dejar recursos huérfanos: falta reconciliación persistente.
+
+El código se separa en `internal/runner` (interfaces `Executor`, `JobStore` y `ArtifactStore`; Podman como primer backend; modelo de trabajo con estados y errores tipados) y la CLI en `main.go`, compatible en flags y códigos de salida.
+
+## Compile API (v0.3–v0.4)
+
+Servidor local/privado (`cmd/latex-api`), solo stdlib, escucha por defecto en 127.0.0.1:8080 y exige token de portador (`-token-file`, 0600, líneas `<token> <tenant>`; un solo campo mapea a `default`). Endpoints: `POST /v1/jobs` (multipart con `main.tex`, `Idempotency-Key` opcional; 202), `GET /v1/jobs/{id}` (estado), `DELETE /v1/jobs/{id}` (cancelación real del contenedor), `GET /v1/jobs/{id}/artifacts/{name}` (solo los 4 nombres permitidos, servidos como adjuntos no confiables), `GET /metrics` (Prometheus: `jobs_total{tenant,state}`, `queue_depth`; requiere token) y `GET /healthz`. Cola acotada y concurrencia global (`-queue`, `-concurrency`), rate limit (`-rate`), cuota por tenant (`-quota`, 429 al exceder jobs activos), retención (`-retention`, barrido de jobs terminales cada 5 min), estados persistidos en `job.json` por trabajo, idempotencia por clave y tenant, recuperación tras reinicios (jobs no terminales → `failed`) y recolección de contenedores huérfanos al arrancar. Cada token identifica un tenant; los jobs se almacenan en `JobsDir/<tenant>/<id>/` y las operaciones sobre jobs ajenos devuelven 404 (ocultan su existencia). Equidad de cola = tope por tenant, sin round-robin. Los artefactos siguen siendo contenido no confiable; no se reutilizan resultados entre tenants.
+
+## Aldine Adapter (v0.5)
+
+`cmd/aldine-adapter` reemplaza el compiler-service de [Aldine](https://github.com/trahloff/aldine) (fijado en `61c7dd9`, v1.26.0) con el mismo contrato JSON (`POST /compile`, `/stop`, `/synctex`, `GET /health`, `/catalog`, `POST /format`) pero delegando la compilación en este sandbox vía la Compile API. El adaptador monta el volumen de proyectos de Aldine (`-data-dir`); los jobs del sandbox solo reciben un upload multipart efímero — el volumen completo nunca se monta en un trabajo (criterio de salida v0.5).
+
+- `/compile`: valida `projectDir`/`rootFile` como el compiler original, snapshottea el proyecto (archivos regulares, sin `.git` ni `.aldine-out`, 512 entradas/32 MiB), sube los archivos con sus rutas relativas + campo `rootFile`, espera el job y publica los artefactos en `<dirDelRoot>/.aldine-out/<base>.{pdf,log,synctex.gz}` con paths relativos al proyecto, `pdfFresh`/`synctexFresh` reales, log recortado (200 KB cabeza+cola) y `errors` parseados de las líneas `-file-line-error` re-relativizadas al proyecto. `clean` borra `.aldine-out`; `draft` compila completo y responde `needsFullRun:false`; `engine` distinto de `pdf` → 400 (pdfLaTeX only).
+- `/stop`: DELETE del job en curso; el `/compile` bloqueado responde `stopped:true`.
+- `/synctex`: lookups forward/inverse ejecutando el CLI `synctex` en un contenedor efífero `--network=none` con la imagen del sandbox (el `.synctex.gz` no confiable nunca se parsea fuera de aislamiento); paths del contenedor (`/work/project/...`) y relativos al compile dir se mapean a paths de proyecto.
+- Auxiliares auditados y no delegados: preamble-cache (compile siempre completo, campo omitido — tolerado), miniaturas (`thumbnails:"none"`), `/format` → 404 ("unavailable"), catálogo vacío.
+
+Cambios en el sandbox para la integración: `compile.sh` usa `-f` (corre hasta el final como el compiler de Aldine; exit != 0 si hubo errores) y `-cd` + `ROOT_FILE` (root en subdirectorio, paths relativos al directorio del root); la API acepta subdirectorios en el upload multipart (nombres crudos sanitizados por `cleanName`) y el campo `rootFile` validado por `runner.ValidRootFile`.
+
+Validado E2E con el stack completo de Aldine (MT-14): app-server con `tsx` + SQLite y `AUTH_ENABLED=1` (sin SMTP, tokens logueados), dos usuarios con ediciones en la misma rama compilando a un PDF común, ramas distintas aisladas por worktree, SyncTeX bidireccional vía app-server, 403 a no-miembros y compiles concurrentes de ambas ramas.
+
+## Pruebas
+
+Las pruebas unitarias cubren allowlist de resultados, traversal, duplicados, enlaces, copia de entrada sin .git y límite del flujo. Ejecutar la compilación de ejemplo y comprobar PDF, logs y SyncTeX; repetir con otro directorio de resultados. Probar documentos con error sintáctico (debe terminar con error y conservar logs si hubo un tar válido). Verificar los límites efectivamente aplicados en el runtime con `podman inspect` durante un trabajo y validar limpieza, límites de disco/memoria, timeout y red en una VM de laboratorio dedicada. Verificar compilaciones simultáneas con datos sintéticos separados. Las pruebas de integración MT-01 a MT-10 se ejecutaron el 2026-11-27 en Ubuntu 22.04 con Podman 3.4.4 rootless (evidencias en `MANUAL_TESTS.md`); MT-08 quedó parcial (falta saturación bajo carga y prueba funcional de red) y deben repetirse en la VM de referencia antes de promoción.
+
+## Pendientes / amenaza
+
+- No aceptar usuarios remotos ni documentos hostiles en producción. Rootless Podman comparte kernel; usar VM dedicada para el laboratorio y evaluar runtime reforzado (gVisor o microVM) antes de SaaS público.
+- Falta snapshot consistente a partir de un editor, garbage collection de imágenes, caché, observabilidad agregada, fijación de imágenes publicadas, revisión de dependencias y pruebas de aislamiento reales. La E2E de dos usuarios con el stack completo de Aldine se cerró en MT-14 (contrato del compiler en MT-13).
+- Solo pdfLaTeX y `main.tex`; la imagen no tiene todos los paquetes de TeX Live, ni Biber/XeLaTeX/LuaLaTeX. Las rutas SyncTeX todavía necesitan mapeo para integrar editores.
+- No ejecutar código de compilación auxiliar o analizar artefactos del usuario fuera del aislamiento. No reutilizar resultados entre tenants. El runner debe ejecutarse con cuenta dedicada, no con la cuenta que accede a secretos de producción.
+- El comportamiento de attach/stdout, flags cgroups, tmpfs y las opciones de latexmk se validaron en ejecución real (MT-05 a MT-08), pero solo con Podman 3.4.4 en Ubuntu; falta la VM de referencia con Arch. El prototipo falla si el resultado no cumple su contrato.
+
+## Documentación del proyecto
+
+- [ROADMAP.md](ROADMAP.md): fases, pendientes y criterios de salida por versión.
+- [MANUAL_TESTS.md](MANUAL_TESTS.md): pruebas manuales reproducibles, resultados esperados y registro de evidencias.
+
+## Licencia
+
+Apache-2.0 (ver [LICENSE](LICENSE)).
