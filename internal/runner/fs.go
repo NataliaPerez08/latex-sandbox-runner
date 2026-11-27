@@ -19,7 +19,21 @@ const (
 	maxStderr  = 1 << 20
 )
 
+// Aux artifacts carry latexmk's incremental state (fdb_latexmk checksums
+// invalidate it when sources change). Fixed names: compile.sh runs latexmk
+// with -jobname=output.
+var Aux = []string{
+	"output.aux", "output.fls", "output.fdb_latexmk", "output.toc", "output.lof",
+	"output.lot", "output.out", "output.bbl", "output.blg", "output.bcf", "output.run.xml",
+}
+
 var Allowed = map[string]bool{"output.pdf": true, "output.log": true, "output.synctex.gz": true, "compile.log": true}
+
+func init() {
+	for _, n := range Aux {
+		Allowed[n] = true
+	}
+}
 
 // Local prototype: source must be a stable directory under the invoking user's control.
 // rootFile is the project-relative entry point (default main.tex).

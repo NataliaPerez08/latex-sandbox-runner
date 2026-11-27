@@ -72,14 +72,14 @@ Objetivo: un motor de compilación LaTeX independiente, integrable con Aldine y 
 
 ## v0.7 — Incremental Compilation
 
-- [ ] Medir latencia base sin caché antes de optimizar.
-- [ ] Caché acotada y aislada por tenant, proyecto, rama/scope, archivo raíz, motor e imagen.
-- [ ] Tratar archivos auxiliares como no confiables; reutilizarlos solo dentro del sandbox.
-- [ ] Invalidación, expiración, cuotas y exclusión de escrituras concurrentes.
-- [ ] Evaluar XeLaTeX, LuaLaTeX, Biber y paquetes adicionales.
-- [ ] Comparar compilación fría y caliente con documentos representativos.
+- [x] Medir latencia base sin caché antes de optimizar. (Doc de 100 secciones con TOC+refs: frío 2729 ms / 3 pases de pdflatex; doc chico 650–750 ms / 2 pases. Medido vía API y vía web antes de tocar nada.)
+- [x] Caché acotada y aislada por tenant, proyecto, rama/scope, archivo raíz, motor e imagen. (El compile dir del CLSI —por proyecto-usuario— es el caché de estado aux, como el CLSI nativo; el adaptador añade un caché en memoria del último PDF por compile dir, acotado a 100 dirs con clear total. Motor pdfLaTeX e imagen fijos.)
+- [x] Tratar archivos auxiliares como no confiables; reutilizarlos solo dentro del sandbox. (Los aux viajan como bytes opacos upload→contenedor y solo latexmk los lee dentro del sandbox; nunca se parsean en el host. Allowlist de nombres fijos `output.*` en el tar.)
+- [x] Invalidación, expiración, cuotas y exclusión de escrituras concurrentes. (Invalidación: checksums de `fdb_latexmk` —una edición fuerza rerun, verificado E2E— y copyback de aux solo en compiles con éxito: el fdb de un run fallido hacía que latexmk se saltara el siguiente. Expiración/cuota: ciclo de vida de los compile dirs del CLSI + tope del caché de PDFs. Concurrencia: lock por dir del CLSI; copyback last-write-wins, latexmk autocorrige.)
+- [x] Evaluar XeLaTeX, LuaLaTeX, Biber y paquetes adicionales. (Imagen: xelatex NO (texlive-xetex ~100 MB, diferido), lualatex presente pero no cableado (pdfLaTeX-only), bibtex SÍ (`.bbl`/`.blg` en el set aux), biber NO. El mecanismo (fdb/fls) es agnóstico del motor.)
+- [x] Comparar compilación fría y caliente con documentos representativos. (100 secciones vía web: frío 2729 ms/3 pases → tibio sin cambios 622 ms/0 pases (4.4×) → tibio con edición 1229 ms/1 pase con el PDF correcto. Ver MT-17.)
 
-**Criterio de salida:** mejora medida sin regresiones de aislamiento, consistencia o compatibilidad.
+**Criterio de salida:** mejora medida sin regresiones de aislamiento, consistencia o compatibilidad. (Cumplido: 4.4× en recompiles sin cambios; MT-15 clave re-validada con la imagen nueva — éxito, error con output.log 2× seguidas, timeout y stop 204/terminated; aislamiento intacto: el sandbox sigue recibiendo solo su upload efímero.)
 
 ## v1.0 — Production Candidate
 

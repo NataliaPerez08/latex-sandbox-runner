@@ -4,6 +4,14 @@ umask 077
 mkdir -p /work/project /work/out /work/home
 export HOME=/work/home TEXMFVAR=/work/home/texmf-var TEXMFCONFIG=/work/home/texmf-config
 cp -R /input/. /work/project/
+# Reusable latexmk state from a previous compile of this document arrives
+# as a project file; move it into the outdir so latexmk can skip work.
+# fdb_latexmk checksums invalidate it when sources changed. The moved files
+# are touched: cp gives sources fresh mtimes, and a target older than its
+# sources forces a rerun even when checksums prove it current.
+for f in /work/project/output.*; do
+    if [ -f "$f" ] && [ ! -L "$f" ]; then mv "$f" /work/out/ && touch "/work/out/$(basename "$f")"; fi
+done
 cd /work/project
 status=0
 # ROOT_FILE: project-relative root (default main.tex); -cd makes latexmk
@@ -17,7 +25,9 @@ latexmk -norc -pdf -pdflatex='pdflatex -no-shell-escape %O %S' \
 cd /work/out
 # Only known regular files are exported; host independently validates tar.
 set -- compile.log
-for f in output.pdf output.log output.synctex.gz; do
+for f in output.pdf output.log output.synctex.gz \
+    output.aux output.fls output.fdb_latexmk output.toc output.lof \
+    output.lot output.out output.bbl output.blg output.bcf output.run.xml; do
     if [ -f "$f" ] && [ ! -L "$f" ]; then set -- "$@" "$f"; fi
 done
 # RESULT_TAR (set by the runner) receives the archive; podman 3.4's attach

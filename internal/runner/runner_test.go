@@ -36,6 +36,17 @@ func TestArtifacts(t *testing.T) {
 	}
 }
 
+func TestAuxArtifacts(t *testing.T) {
+	if _, e := artifacts(archive(t, append([]string{"compile.log"}, Aux...)...)); e != nil {
+		t.Fatal(e)
+	}
+	for _, a := range [][]byte{archive(t, "compile.log", "main.aux"), archive(t, "compile.log", "output.aux", "output.aux"), archive(t, "compile.log", "output.exe")} {
+		if _, e := artifacts(a); e == nil {
+			t.Fatal("invalid aux archive accepted")
+		}
+	}
+}
+
 func TestLinkArtifact(t *testing.T) {
 	var b bytes.Buffer
 	w := tar.NewWriter(&b)

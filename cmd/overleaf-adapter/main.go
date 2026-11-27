@@ -76,6 +76,9 @@ type adapter struct {
 
 	mu   sync.Mutex
 	jobs map[string]*job
+
+	pdfMu    sync.Mutex
+	pdfCache map[string][]byte // compile dir -> last successful output.pdf
 }
 
 func main() {
@@ -108,6 +111,8 @@ func main() {
 		prefix: strings.TrimRight(*prefix, "/"),
 		maxTO:  *maxTO,
 		jobs:   map[string]*job{},
+
+		pdfCache: map[string][]byte{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /run", a.authn(a.handleRun))
@@ -353,6 +358,20 @@ func (a *adapter) runLatexmk(ctx context.Context, j *job, hostDir string, body r
 		j.finish(result{ExitCode: 1, Stderr: err.Error()})
 		return
 	}
+	// The CLSI removes the previous build's output files from the compile
+	// dir before we snapshot, which would cost latexmk one extra pass
+	// (no_dest) on every warm recompile. Inject the last successful PDF of
+	// this compile dir: fdb_latexmk checksums still invalidate it whenever
+	// sources changed, so a hit means the PDF is provably current.
+	a.pdfMu.Lock()
+	pdf := a.pdfCache[hostDir]
+	a.pdfMu.Unlock()
+	if pdf != nil {
+		if err := os.WriteFile(filepath.Join(tmp, "output.pdf"), pdf, 0o600); err != nil {
+			j.finish(result{ExitCode: 1, Stderr: err.Error()})
+			return
+		}
+	}
 	jobID, err := a.submit(ctx, tmp, cmd.MainFile)
 	if err != nil {
 		j.finish(result{ExitCode: 1, Stderr: fmt.Sprintf("sandbox submit failed: %v", err)})
@@ -398,6 +417,27 @@ func (a *adapter) runLatexmk(ctx context.Context, j *job, hostDir string, body r
 	}
 	if pdf, _ := a.fetchArtifact(jobID, "output.pdf"); pdf != nil {
 		os.WriteFile(filepath.Join(hostDir, "output.pdf"), pdf, 0o644)
+		if state == "succeeded" {
+			// ponytail: full clear at 100 dirs; LRU if it ever matters.
+			a.pdfMu.Lock()
+			if len(a.pdfCache) > 100 {
+				a.pdfCache = map[string][]byte{}
+			}
+			a.pdfCache[hostDir] = pdf
+			a.pdfMu.Unlock()
+		}
+	}
+	// Aux files land next to the sources so the next compile of this
+	// project skips work (compile.sh moves them into its outdir). Untrusted
+	// bytes: they are only ever read by latexmk inside the sandbox.
+	// Only successful runs: a failed run's fdb_latexmk records the error
+	// state and makes latexmk skip the next run entirely (no fresh log).
+	if state == "succeeded" {
+		for _, name := range runner.Aux {
+			if b, _ := a.fetchArtifact(jobID, name); b != nil {
+				os.WriteFile(filepath.Join(hostDir, name), b, 0o644)
+			}
+		}
 	}
 	stdout, _ := a.fetchArtifact(jobID, "compile.log")
 	exit := 0

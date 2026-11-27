@@ -316,4 +316,23 @@ Stack completo en podman rootless (usuario `latex`): `ol-mongo` (mongo:8.0, repl
 
 Criterio de salida v0.6 cumplido: compilación real desde Overleaf CE (editor web → CLSI → adaptador → API → sandbox), un sandbox efímero por trabajo, sin acceso a datos de otros proyectos. Evidencia: `evidence/ol-e2e-alice.pdf`, `evidence/ol-e2e-both-users.pdf`.
 
+## MT-17 — Compilación incremental vía Overleaf CE (2026-11-28)
+
+Mismo stack que MT-16 (latex-api + overleaf-adapter + CLSI externo + web). Doc de prueba: 100 secciones con TOC y refs cruzadas (3 pases de pdflatex en frío). Cambios de fondo: `compile.sh` exporta los aux `output.*` en el tar (allowlist de nombres fijos en `fs.go`, `runner.Aux`) y mueve cualquier `output.*` del input al outdir antes de latexmk (con `touch`: el `cp` renueva mtimes de fuentes y un destino más viejo fuerza rerun aunque los checksums digan vigente); el adaptador copia los aux de vuelta al compile dir del CLSI (que los conserva entre compiles, como el CLSI nativo) y cachea en memoria el último PDF por compile dir (el CLSI borra los outputs del build anterior antes de cada compile — capturado con watch de 50 ms — lo que costaba un pase extra por `no_dest`).
+
+Hallazgo crítico: el copyback de aux solo ocurre en compiles con éxito. El `fdb_latexmk` de un run fallido registra el estado de error y latexmk se salta el siguiente run (sin `output.log` nuevo); con el gate, un compile roto recompilado dos veces da `output.log` fresco ambas veces.
+
+| Paso | Resultado | Evidencia |
+|---|---|---|
+| MT-17a Baseline fría | PASS | Doc 100 secciones vía API: 2667/2565 ms, 3 pases. Doc chico: 650–753 ms, 2 pases. |
+| MT-17b Warm sin cambios | PASS | Vía web (compile dir con aux + PDF inyectado): 622 ms, **0 pases** ("All targets () are up-to-date"), 4.4× vs frío. |
+| MT-17c Warm con edición | PASS | Edit de una línea vía web: 1229 ms, 1 pase, PDF con "EDITED-INVALIDATION" (la invalidación por checksums de fdb_latexmk funciona). |
+| MT-17d Error repetido | PASS | Doc con `\undefinedmacro` 2× seguidas vía CLSI: `status:error` con `output.log` servido ambas veces; sin aux venenoso en el compile dir. |
+| MT-17e Stop | PASS | Doc lento en curso → `POST /project/:id/user/:uid/compile/stop` → 204 en 5 ms; compile `terminated`. (La ruta de stop del CLSI es POST compile/stop, no DELETE build/:id.) |
+| MT-17f Timeout | PASS | `options.timeout:1` → `terminated` (re-validado con imagen nueva). |
+| MT-17g Contratos | PASS | `go vet`, `gofmt`, `go test ./...` OK; imagen y binarios reconstruidos. |
+| MT-17h Motores | EVAL | Imagen: xelatex NO, lualatex presente (no cableado), bibtex SÍ, biber NO. pdfLaTeX-only documentado; fdb/fls agnósticos del motor. |
+
+Criterio de salida v0.7 cumplido: mejora medida (4.4×) sin regresiones de aislamiento ni consistencia.
+
 Referencia de opciones de runtime: https://docs.podman.io/en/stable/markdown/podman-run.1.html
