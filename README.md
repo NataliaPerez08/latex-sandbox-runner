@@ -45,6 +45,16 @@ Cambios en el sandbox para la integración: `compile.sh` usa `-f` (corre hasta e
 
 Validado E2E con el stack completo de Aldine (MT-14): app-server con `tsx` + SQLite y `AUTH_ENABLED=1` (sin SMTP, tokens logueados), dos usuarios con ediciones en la misma rama compilando a un PDF común, ramas distintas aisladas por worktree, SyncTeX bidireccional vía app-server, 403 a no-miembros y compiles concurrentes de ambas ramas.
 
+## Overleaf CE Adapter (v0.6)
+
+`cmd/overleaf-adapter` reemplaza el sandbox de Server Pro del CLSI de [Overleaf CE](https://github.com/overleaf/overleaf) (monorepo fijado en `e039ad2`) exponiendo el contrato exacto que espera el `DockerRunner.js` del CLSI (open source, sin componentes de Server Pro): `POST /run` (crea el job y responde `{status:"run", token}`), `POST /result` (espera el resultado y lo escribe en el output dir), `DELETE /:token` (cancelación), `GET /healthz`. El CLSI externo corre en podman con `DOCKER_RUNNER=true` y `SANDBOX_ADAPTER_URL` apuntando al adaptador; el `DockerRunner.js` original se monta read-only.
+
+- El CLSI prepara el compile dir como siempre; el adaptador lo snapshottea (archivos regulares, 512 entradas/32 MiB), lo sube multipart a la Compile API con el root derivado del comando latexmk, y copia de vuelta `output.log`, `output.pdf`, `stdout.log` y `synctex.gz` con modo 0644 para que el nginx del CLSI los sirva. `options.timeout` del CLSI (segundos) se traduce al plazo del job; `/stop` del CLSI → DELETE → `terminated`.
+- SyncTeX forward/inverse se resuelven con el CLI `synctex` en un contenedor efímero `--network=none` con la imagen del sandbox; los paths del contenedor se mapean a paths de proyecto. Wordcount lo sirve el CLSI nativo.
+- Cambios en el sandbox: el tar de resultados ya no viaja por stdout — podman 3.4.4 con `--userns=keep-id` trunca el attach en fronteras de bloque con streams grandes; `compile.sh` escribe el tar a `$RESULT_TAR` (volume efímero `/output`) y el runner lo lee del host con el límite de 32 MiB.
+
+Validado E2E con el stack completo de Overleaf CE (MT-16): mongo 8.0 en replica set + redis + imagen sharelatex oficial en podman rootless, dos usuarios con sesiones reales (alice admin, bob colaborador), proyecto compartido con ediciones de ambos compilando a un PDF común vía el sandbox, PDF servido por el nginx del CLSI, SyncTeX bidireccional y wordcount vía web. Regresión del contrato CLSI en MT-15 (11 casos: básico, errores, subdirectorio, synctex, wordcount, doc de 20000 párrafos, stop, timeout, aislamiento concurrente).
+
 ## Pruebas
 
 Las pruebas unitarias cubren allowlist de resultados, traversal, duplicados, enlaces, copia de entrada sin .git y límite del flujo. Ejecutar la compilación de ejemplo y comprobar PDF, logs y SyncTeX; repetir con otro directorio de resultados. Probar documentos con error sintáctico (debe terminar con error y conservar logs si hubo un tar válido). Verificar los límites efectivamente aplicados en el runtime con `podman inspect` durante un trabajo y validar limpieza, límites de disco/memoria, timeout y red en una VM de laboratorio dedicada. Verificar compilaciones simultáneas con datos sintéticos separados. Las pruebas de integración MT-01 a MT-10 se ejecutaron el 2026-11-27 en Ubuntu 22.04 con Podman 3.4.4 rootless (evidencias en `MANUAL_TESTS.md`); MT-08 quedó parcial (falta saturación bajo carga y prueba funcional de red) y deben repetirse en la VM de referencia antes de promoción.
@@ -52,7 +62,7 @@ Las pruebas unitarias cubren allowlist de resultados, traversal, duplicados, enl
 ## Pendientes / amenaza
 
 - No aceptar usuarios remotos ni documentos hostiles en producción. Rootless Podman comparte kernel; usar VM dedicada para el laboratorio y evaluar runtime reforzado (gVisor o microVM) antes de SaaS público.
-- Falta snapshot consistente a partir de un editor, garbage collection de imágenes, caché, observabilidad agregada, fijación de imágenes publicadas, revisión de dependencias y pruebas de aislamiento reales. La E2E de dos usuarios con el stack completo de Aldine se cerró en MT-14 (contrato del compiler en MT-13).
+- Falta snapshot consistente a partir de un editor, garbage collection de imágenes, caché, observabilidad agregada, fijación de imágenes publicadas, revisión de dependencias y pruebas de aislamiento reales. Las E2E de dos usuarios se cerraron en MT-14 (Aldine) y MT-16 (Overleaf CE, contrato CLSI en MT-15).
 - Solo pdfLaTeX y `main.tex`; la imagen no tiene todos los paquetes de TeX Live, ni Biber/XeLaTeX/LuaLaTeX. Las rutas SyncTeX todavía necesitan mapeo para integrar editores.
 - No ejecutar código de compilación auxiliar o analizar artefactos del usuario fuera del aislamiento. No reutilizar resultados entre tenants. El runner debe ejecutarse con cuenta dedicada, no con la cuenta que accede a secretos de producción.
 - El comportamiento de attach/stdout, flags cgroups, tmpfs y las opciones de latexmk se validaron en ejecución real (MT-05 a MT-08), pero solo con Podman 3.4.4 en Ubuntu; falta la VM de referencia con Arch. El prototipo falla si el resultado no cumple su contrato.

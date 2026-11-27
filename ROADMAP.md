@@ -62,13 +62,13 @@ Objetivo: un motor de compilación LaTeX independiente, integrable con Aldine y 
 
 ## v0.6 — Overleaf CE Adapter
 
-- [ ] Fijar commit de Overleaf CE y revisar contrato público de CLSI/CommandRunner.
-- [ ] Implementar adaptador independiente sobre código abierto, sin componentes de Server Pro.
-- [ ] Reutilizar preparación de archivos y publicación de resultados donde sea seguro.
-- [ ] Mapear cancelación, SyncTeX, logs, errores y operaciones auxiliares.
-- [ ] Ejecutar regresiones de CLSI y del editor con múltiples usuarios.
+- [x] Fijar commit de Overleaf CE y revisar contrato público de CLSI/CommandRunner. (Monorepo en `e039ad2` (2026-09-17); contrato auditado: `DockerRunner.js` del CLSI llama `POST /run`, `POST /result`, `DELETE /:token`; el CLSI externo es open source — sin componentes de Server Pro.)
+- [x] Implementar adaptador independiente sobre código abierto, sin componentes de Server Pro. (`cmd/overleaf-adapter` en :4030 con el contrato exacto de `DockerRunner.js`; el shim se monta read-only sobre el CLSI.)
+- [x] Reutilizar preparación de archivos y publicación de resultados donde sea seguro. (El CLSI prepara el compile dir como siempre; el adaptador lo snapshottea y lo sube multipart al API; resultados copiados de vuelta al output dir del CLSI con modo 0644 para que el nginx del CLSI los sirva.)
+- [x] Mapear cancelación, SyncTeX, logs, errores y operaciones auxiliares. (`/stop` → DELETE del job → `terminated`; lookups SyncTeX en contenedor efímero con la imagen del sandbox; `output.log`/`stdout`/`synctex.gz` publicados; wordcount delegado al CLSI nativo; `options.timeout` en segundos según RequestParser.)
+- [x] Ejecutar regresiones de CLSI y del editor con múltiples usuarios. (MT-15: 11 casos incl. doc de 20000 párrafos, stop, timeout y aislamiento concurrente. MT-16: E2E stack completo — mongo RS + redis + sharelatex, alice/bob con sesiones reales, compile/synctex/wordcount/PDF vía web.)
 
-**Criterio de salida:** compilación real desde Overleaf CE con un sandbox nuevo por trabajo y sin acceso a los datos de otros proyectos.
+**Criterio de salida:** compilación real desde Overleaf CE con un sandbox nuevo por trabajo y sin acceso a los datos de otros proyectos. (Cumplido: cada job del CLSI es un contenedor efímero con solo su upload; compiles de proyectos distintos corren aislados — MT-15i; E2E de dos usuarios en MT-16.)
 
 ## v0.7 — Incremental Compilation
 

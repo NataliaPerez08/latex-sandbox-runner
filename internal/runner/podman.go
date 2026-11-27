@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"time"
 )
 
@@ -40,21 +41,24 @@ func (e *PodmanExecutor) Preflight(ctx context.Context) error {
 	return nil
 }
 
-// Execute runs the compile container and returns its stdout artifact archive.
+// Execute runs the compile container and returns its artifact archive from the output volume.
 func (e *PodmanExecutor) Execute(ctx context.Context, job *Job, inputDir string) ([]byte, error) {
 	name := "latex-job-" + job.ID
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	outDir, err := os.MkdirTemp("", "latex-out-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(outDir)
 	rootFile := job.RootFile
 	if rootFile == "" {
 		rootFile = "main.tex"
 	}
-	args := []string{"run", "--rm", "--name", name, "--pull=never", "--network=none", "--http-proxy=false", "--read-only", "--read-only-tmpfs=false", "--userns=keep-id", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--cap-drop=ALL", "--security-opt=no-new-privileges", "--cpus=1", "--memory=1g", "--memory-swap=1g", "--pids-limit=128", "--timeout=120", "--ulimit=nofile=256:256", "--tmpfs=/work:rw,nosuid,nodev,noexec,size=512m,mode=1777", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777", "--log-driver=none", "--volume", inputDir + ":/input:ro,Z", "--env", "ROOT_FILE=" + rootFile, job.Image}
+	args := []string{"run", "--rm", "--name", name, "--pull=never", "--network=none", "--http-proxy=false", "--read-only", "--read-only-tmpfs=false", "--userns=keep-id", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--cap-drop=ALL", "--security-opt=no-new-privileges", "--cpus=1", "--memory=1g", "--memory-swap=1g", "--pids-limit=128", "--ulimit=nofile=256:256", "--tmpfs=/work:rw,nosuid,nodev,noexec,size=512m,mode=1777", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777", "--log-driver=none", "--volume", inputDir + ":/input:ro,Z", "--volume", outDir + ":/output:rw,Z", "--env", "ROOT_FILE=" + rootFile, "--env", "RESULT_TAR=/output/result.tar", job.Image}
 	cmd := exec.CommandContext(ctx, "podman", args...)
 	cmd.WaitDelay = 5 * time.Second
-	stdout := &bounded{max: maxOutput, cancel: cancel}
 	stderr := &bounded{max: maxStderr, cancel: cancel}
-	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	// Always attempt removal, including when the run was killed by the deadline.
 	cleanup := func() {
@@ -66,8 +70,8 @@ func (e *PodmanExecutor) Execute(ctx context.Context, job *Job, inputDir string)
 		}
 	}
 	defer cleanup()
-	err := cmd.Run()
-	if stdout.overflow || stderr.overflow {
+	err = cmd.Run()
+	if stderr.overflow {
 		return nil, ErrOutputLimit
 	}
 	if ctx.Err() != nil {
@@ -78,9 +82,20 @@ func (e *PodmanExecutor) Execute(ctx context.Context, job *Job, inputDir string)
 		if !errors.As(err, &ee) || ee.ExitCode() >= 125 {
 			return nil, fmt.Errorf("%w: %w: %s", ErrRuntimeFailed, err, stderr.b.String())
 		}
-		return stdout.b.Bytes(), fmt.Errorf("%w: %w (see compile.log)", ErrCompileFailed, err)
+		// Compile failed inside the container; the archive still carries
+		// compile.log and output.log for the client.
 	}
-	return stdout.b.Bytes(), nil
+	archive, readErr := os.ReadFile(filepath.Join(outDir, "result.tar"))
+	if readErr != nil {
+		return nil, fmt.Errorf("%w: %w", ErrRuntimeFailed, readErr)
+	}
+	if len(archive) > maxOutput {
+		return nil, ErrOutputLimit
+	}
+	if err != nil {
+		return archive, fmt.Errorf("%w: %w (see compile.log)", ErrCompileFailed, err)
+	}
+	return archive, nil
 }
 
 // bounded buffers up to max bytes; beyond that it cancels the run.

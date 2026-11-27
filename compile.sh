@@ -20,5 +20,8 @@ set -- compile.log
 for f in output.pdf output.log output.synctex.gz; do
     if [ -f "$f" ] && [ ! -L "$f" ]; then set -- "$@" "$f"; fi
 done
-tar -cf - --no-recursion -- "$@"
+# RESULT_TAR (set by the runner) receives the archive; podman 3.4's attach
+# relay can drop buffered stdout when the container exits, so large outputs
+# must not travel over stdout.
+tar -cf "${RESULT_TAR:--}" --no-recursion -- "$@"
 exit "$status"

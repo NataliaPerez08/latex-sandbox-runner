@@ -279,4 +279,41 @@ Stack: latex-api :8080 + aldine-adapter :4020 (DATA_DIR compartido) + app-server
 
 Criterio de salida v0.5 cumplido: integración funcional con el stack completo de Aldine sin montar su volumen en los jobs.
 
+## MT-15 — Regresión CLSI de Overleaf CE (2026-11-28)
+
+Stack: latex-api :8080 + overleaf-adapter :4030 + CLSI de Overleaf CE (`e039ad2`) en contenedor podman :3013 (`--userns=keep-id`, `DOCKER_RUNNER=true`, `SANDBOX_ADAPTER_URL` al adaptador, `umask 022` para que el nginx del CLSI sirva los outputs). El CLSI llama al adaptador con el `DockerRunner.js` original montado read-only. Peticiones directas al CLSI con el formato de `RequestParser` (docs, resources, rootResource, options).
+
+Hallazgos de fondo (v0.6): (1) bug de podman 3.4.4 — con `--userns=keep-id --user 1005:1005` el attach pierde el buffer de stdout al exit del contenedor y trunca streams grandes en fronteras de bloque tar (106496/237568/311296 bytes observados); `--timeout` de run lo agrava. Solución: el tar de resultados ya no viaja por stdout — `compile.sh` lo escribe a `$RESULT_TAR` (volume efímero `/output` montado por el runner) y `podman.go` lo lee del host; límite `maxOutput` 32 MiB aplicado al tar. (2) bug del adaptador: `handleResult` borraba el job del map antes de entregarlo → el `/stop` posterior no encontraba el job y el compile seguía hasta el final; ahora se borra tras `<-j.done` (y `handleStop` borra+cancela). (3) `options.timeout` del CLSI va en SEGUNDOS (RequestParser multiplica ×1000).
+
+| ID | Estado | Evidencia |
+| --- | --- | --- |
+| MT-15a Compilación básica | PASS | `POST /project/:id/compile` → `compile:success`, `outputFiles` log/pdf/stdout/synctex.gz servidos por el CLSI; PDF válido con `pdftotext`. |
+| MT-15b Error de sintaxis | PASS | `\ComandoInexistente` → `compile:failure`... status `failure` con output.log; `-file-line-error` en output.log. |
+| MT-15c Root en subdirectorio | PASS | root `sub/paper.tex` con `\input{../shared/macros.tex}` → success; PDF con el contenido de ambos. |
+| MT-15d XeLaTeX no soportado | PASS | `options.compiler:"xelatex"` → failure con mensaje claro (imagen pdfLaTeX only). |
+| MT-15e SyncTeX forward | PASS | `POST /project/:id/sync/code {file, line, column}` → `{pdf:[{page:1, h:133.77, v:136.70, ...}]}`. |
+| MT-15f SyncTeX inverse | PASS | `POST /project/:id/sync/pdf {page, h, v}` → `{code:[{file:"main.tex", line:4, column:-1}]}`. |
+| MT-15g Wordcount | PASS | `POST /project/:id/wordcount` → `texcount` con `textWords:7`. |
+| MT-15h Doc grande | PASS | 20000 párrafos (~4.5 s de latexmk): tar de 2.3 MB entregado íntegro vía `$RESULT_TAR` (regresión del bug de attach), PDF con "Slow compile paragraph number 19999". |
+| MT-15i Aislamiento concurrente | PASS | compiles paralelos de dos proyectos → success ambos, buildIds separados, outputs correctos por proyecto. |
+| MT-15j Stop | PASS | compile lento en curso → `DELETE /project/:id/:buildId` → `204`; job `terminated` en el CLSI y el API en ~4 ms (regresión del bug de handleResult). |
+| MT-15k Timeout | PASS | `options.timeout:1` → `terminated` en 1.0 s (unidades en segundos confirmadas). |
+| MT-15l Contratos | PASS | `go test ./...` (API+adapter+runner), `go vet`, `gofmt`, `go build` OK; imagen sandbox reconstruida. |
+
+## MT-16 — E2E dos usuarios, stack completo de Overleaf CE (2026-11-28)
+
+Stack completo en podman rootless (usuario `latex`): `ol-mongo` (mongo:8.0, replica set `overleaf`, :27017), `ol-redis` (redis:6.2, :6379), `overleaf-web` (imagen sharelatex:latest, :3010) con `CLSI_HOST` apuntando al CLSI externo del sandbox (:3013) — el `env.sh` del image hard-exportea `CLSI_HOST=127.0.0.1`, se monta un env.sh corregido read-only. Red CNI del host rota → todo por puertos publicados + IP LAN del host. El registro del build está deshabilitado (register.pug sin formulario) → usuarios creados directo en mongo (`hashedPassword` bcrypt, `analyticsId` obligatorio, `emails[].confirmedAt`); bob añadido a `collaberator_refs` del proyecto (la invitación por email requiere SMTP y `projectInvites` solo guarda `tokenHmac`). Tras cada boot del web hay que re-chownear el data dir al usuario `latex` (el init del image chownea a www-data).
+
+| Paso | Resultado | Evidencia |
+|---|---|---|
+| MT-16a Login y proyecto | PASS | alice@overleaf.local (admin) login con sesión real (csrf + cookie) → `POST /project/new` → proyecto `6b09c7a77e824d5e862beb3a`. |
+| MT-16b Upload | PASS | `POST /Project/:id/upload?folder_id=<rootFolder>` (qqfile+name) → `{success:true, entity_id}`. |
+| MT-16a Compile de alice vía web | PASS | `POST /project/:id/compile` → `status:success` (~608 ms); job confirmado en el log del API; PDF servido por el nginx del CLSI (16979 B, "Alice wrote this line."). |
+| MT-16c Colaborador | PASS | bob login, abre el proyecto (200), reemplaza main.tex (upload mismo nombre → mismo entity_id), recompila → PDF con AMBAS líneas: "Alice wrote this line. Bob appended this line." (17423 B). |
+| MT-16d SyncTeX vía web | PASS | `/sync/code?file=main.tex&line=4&buildId=..&editorId=<uuid>` → `{pdf:[{page:1, h:133.77, v:146.72}]}`; `/sync/pdf?page=1&h=100&v=100` → `{code:[{file:"main.tex", line:6}]}` (requiere `buildId` y `editorId` en el query). |
+| MT-16e Wordcount vía web | PASS | `GET /project/:id/wordcount?file=main.tex` → `texcount.textWords:17`. |
+| MT-16f Aislamiento | PASS | builds por usuario (`/user/:uid/build/...`), compile dirs separados por proyecto-usuario; MT-15i cubre concurrencia entre proyectos. |
+
+Criterio de salida v0.6 cumplido: compilación real desde Overleaf CE (editor web → CLSI → adaptador → API → sandbox), un sandbox efímero por trabajo, sin acceso a datos de otros proyectos. Evidencia: `evidence/ol-e2e-alice.pdf`, `evidence/ol-e2e-both-users.pdf`.
+
 Referencia de opciones de runtime: https://docs.podman.io/en/stable/markdown/podman-run.1.html
