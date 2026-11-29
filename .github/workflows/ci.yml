@@ -62,7 +62,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release upload "$TAG" sbom.cdx.json trivy-report.txt --clobber
-          NOTES="$(gh release view "$TAG" --json notes -q .notes)"
+          NOTES="$(gh release view "$TAG" --json body -q .body)"
           gh release edit "$TAG" --notes "$NOTES
 
           Imagen: \`$IMAGE@$DIGEST\` (fijada por digest; SBOM y reporte trivy adjuntos)."
