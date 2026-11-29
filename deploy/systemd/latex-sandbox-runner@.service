@@ -12,8 +12,13 @@ ExecStart=/usr/local/bin/%i $FLAGS
 Restart=on-failure
 RestartSec=2
 NoNewPrivileges=yes
-PrivateTmp=yes
-ProtectHome=yes
+# NOT ProtectHome=yes: podman rootless requiere ~/.local/share/containers
+# y XDG_RUNTIME_DIR=/run/user/%U, ambos ocultados por ProtectHome.
+# NOT PrivateTmp=yes: con --userns=keep-id, podman resuelve los volumenes
+# contra el /tmp real del host; el /tmp privado del unit no es visible para
+# el runtime y todo job falla con "statfs /tmp/latex-job-*: no such file".
+# XDG_RUNTIME_DIR va en el EnvironmentFile (UID real por host): %U se
+# resuelve como 0 en unidades de sistema, no como User=.
 
 [Install]
 WantedBy=multi-user.target

@@ -80,7 +80,9 @@
 
     - name: Archivos de entorno por servicio
       ansible.builtin.copy:
-        content: "FLAGS={{ service_flags[item] | default('') }}"
+        # XDG_RUNTIME_DIR con UID real: %U del unit se resuelve como 0 en
+        # unidades de sistema y rompe el podman rootless.
+        content: "FLAGS={{ service_flags[item] | default('') }}\nXDG_RUNTIME_DIR=/run/user/{{ runner_uid.stdout }}\n"
         dest: "/etc/latex-sandbox-runner/{{ item }}.env"
         owner: "{{ runner_user }}"
         group: "{{ runner_user }}"
