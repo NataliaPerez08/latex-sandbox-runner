@@ -1,0 +1,19 @@
+[Unit]
+Description=LaTeX Sandbox Runner (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=latex
+Group=latex
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+EnvironmentFile=/etc/latex-sandbox-runner/%i.env
+ExecStart=/usr/local/bin/%i $FLAGS
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

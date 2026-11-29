@@ -1,0 +1,23 @@
+groups:
+  - name: latex-sandbox-runner
+    rules:
+      - alert: LatexRunnerDown
+        expr: up{job="latex-api"} == 0
+        for: 2m
+        annotations:
+          summary: "Compile API caída en {{ $labels.instance }}"
+          runbook: "systemctl status latex-sandbox-runner@latex-api; si reinicia en loop, revisar journalctl -u"
+      - alert: LatexRunnerQueueSaturation
+        expr: queue_depth > 8
+        for: 5m
+        annotations:
+          summary: "Cola saturada ({{ $value }} en espera): subir -concurrency o investigar jobs colgados"
+      - alert: LatexRunnerJobFailures
+        expr: increase(jobs_total{state="failed"}[10m]) > 5
+        annotations:
+          summary: "Ráfaga de fallos ({{ $value }} en 10m): revisar si coincide con un cambio de imagen"
+      - alert: LatexRunnerNoSuccess
+        expr: increase(jobs_total{state="succeeded"}[30m]) == 0 and increase(jobs_total[30m]) > 0
+        for: 10m
+        annotations:
+          summary: "Jobs procesados pero ninguno exitoso en 30m"

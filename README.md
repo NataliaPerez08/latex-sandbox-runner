@@ -65,7 +65,7 @@ Las pruebas unitarias cubren allowlist de resultados, traversal, duplicados, enl
 
 ## Pendientes / amenaza
 
-- No aceptar usuarios remotos ni documentos hostiles en producción. Rootless Podman comparte kernel; usar VM dedicada para el laboratorio y evaluar runtime reforzado antes de SaaS público. gVisor evaluado (v1.0): funciona en podman root (+16% hello, +38% doc grande), rootless bloqueado en podman 3.4 (requiere podman ≥4.x o workers root-en-VM). Decisión go/no-go y riesgo residual en `SECURITY.md`.
+- No aceptar usuarios remotos ni documentos hostiles en producción. Rootless Podman comparte kernel; usar VM dedicada para el laboratorio y evaluar runtime reforzado antes de SaaS público. gVisor evaluado (v1.0/v1.2): funciona en podman root (+16% hello, +38% doc grande); rootless ejecuta con podman ≥4.x pero sin límites cgroup aplicables (MT-18g) → la vía endurecida es gVisor en workers root-en-VM. Decisión go/no-go y riesgo residual en `SECURITY.md`.
 - Falta snapshot consistente a partir de un editor, garbage collection de imágenes, caché, observabilidad agregada, fijación de imágenes publicadas, revisión de dependencias y pruebas de aislamiento reales. Las E2E de dos usuarios se cerraron en MT-14 (Aldine) y MT-16 (Overleaf CE, contrato CLSI en MT-15).
 - Solo pdfLaTeX y `main.tex`; la imagen no tiene todos los paquetes de TeX Live, ni Biber/XeLaTeX/LuaLaTeX. Las rutas SyncTeX todavía necesitan mapeo para integrar editores.
 - No ejecutar código de compilación auxiliar o analizar artefactos del usuario fuera del aislamiento. No reutilizar resultados entre tenants. El runner debe ejecutarse con cuenta dedicada, no con la cuenta que accede a secretos de producción.
@@ -75,6 +75,8 @@ Las pruebas unitarias cubren allowlist de resultados, traversal, duplicados, enl
 
 - [ROADMAP.md](ROADMAP.md): fases, pendientes y criterios de salida por versión.
 - [MANUAL_TESTS.md](MANUAL_TESTS.md): pruebas manuales reproducibles, resultados esperados y registro de evidencias.
+- [SECURITY.md](SECURITY.md): modelo de amenazas, riesgo residual y decisión go/no-go.
+- [RUNBOOK.md](RUNBOOK.md): operación (despliegue, recuperación, rotación, incidentes); despliegue automatizado en `deploy/` (Ansible + systemd + alertas).
 
 ## Licencia
 

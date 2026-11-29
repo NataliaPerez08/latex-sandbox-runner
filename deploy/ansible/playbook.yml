@@ -1,0 +1,102 @@
+- hosts: latex_runners
+  become: true
+  vars:
+    version: v1.0.0
+    repo: ghcr.io/nataliaperez08/latex-sandbox-runner
+    image_digest: sha256:9b0ad4a5216de321d83eaaf9ff55335be9b5dff1e3dddf5772d892680df0c148
+    release_base: https://github.com/NataliaPerez08/latex-sandbox-runner/releases/download
+    runner_user: latex
+    state_dir: /var/lib/latex-sandbox-runner
+    services: [latex-api]
+    service_flags:
+      latex-api: "-addr 127.0.0.1:8080 -jobs {{ state_dir }}/jobs -token-file /etc/latex-sandbox-runner/tokens -image {{ repo }}@{{ image_digest }} -concurrency 2 -queue 64 -rate 60 -quota 4"
+
+  tasks:
+    - name: Dependencias del runtime
+      ansible.builtin.package:
+        name: podman
+        state: present
+
+    - name: Usuario dedicado del runner
+      ansible.builtin.user:
+        name: "{{ runner_user }}"
+        shell: /bin/bash
+        create_home: true
+
+    - name: UID del runner (sesión rootless)
+      ansible.builtin.command: id -u {{ runner_user }}
+      register: runner_uid
+      changed_when: false
+
+    - name: SubUID/SubGID para rootless
+      ansible.builtin.lineinfile:
+        path: "/etc/{{ item }}"
+        line: "{{ runner_user }}:100000:65536"
+        create: true
+      loop: [subuid, subgid]
+
+    - name: Sesión persistente del usuario (rootless tras reboot)
+      ansible.builtin.command: loginctl enable-linger {{ runner_user }}
+      changed_when: false
+
+    - name: Directorios de estado y configuración
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ runner_user }}"
+        group: "{{ runner_user }}"
+        mode: "0700"
+      loop:
+        - "{{ state_dir }}"
+        - "{{ state_dir }}/jobs"
+        - /etc/latex-sandbox-runner
+
+    - name: Rechazar despliegue sin tokens (usar --extra-vars runner_tokens=... o vault)
+      ansible.builtin.fail:
+        msg: "runner_tokens no definido (contenido del token-file, vaulteado)"
+      when: runner_tokens is not defined
+
+    - name: Token-file (0600)
+      ansible.builtin.copy:
+        content: "{{ runner_tokens }}"
+        dest: /etc/latex-sandbox-runner/tokens
+        owner: "{{ runner_user }}"
+        group: "{{ runner_user }}"
+        mode: "0600"
+
+    - name: Binarios de la release
+      ansible.builtin.get_url:
+        url: "{{ release_base }}/{{ version }}/{{ item }}-{{ version }}-linux-amd64"
+        dest: "/usr/local/bin/{{ item }}"
+        mode: "0755"
+      loop: "{{ ['latex-sandbox-runner'] + services }}"
+
+    - name: Imagen fijada por digest (requiere paquete ghcr público o podman login previo)
+      become_user: "{{ runner_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ runner_uid.stdout }}"
+      ansible.builtin.command: podman pull {{ repo }}@{{ image_digest }}
+      changed_when: false
+
+    - name: Archivos de entorno por servicio
+      ansible.builtin.copy:
+        content: "FLAGS={{ service_flags[item] | default('') }}"
+        dest: "/etc/latex-sandbox-runner/{{ item }}.env"
+        owner: "{{ runner_user }}"
+        group: "{{ runner_user }}"
+        mode: "0600"
+      loop: "{{ services }}"
+
+    - name: Unidad systemd
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../systemd/latex-sandbox-runner@.service"
+        dest: /etc/systemd/system/latex-sandbox-runner@.service
+        mode: "0644"
+
+    - name: Servicios habilitados y arrancados
+      ansible.builtin.systemd:
+        name: "latex-sandbox-runner@{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop: "{{ services }}"

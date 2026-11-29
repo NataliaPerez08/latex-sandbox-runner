@@ -25,7 +25,7 @@ Superficies y mitigaciones (verificadas en MANUAL_TESTS):
 - **Superficie de pdflatex/latexmk** grande por naturaleza; mitigada por el sandbox y la allowlist de artefactos.
 - **Sin auditoría independiente**: las pruebas son del propio proyecto (lab). No sustituyen una revisión externa.
 - **Ops de producción no implementadas**: respaldos, alertas y runbooks quedan fuera del lab.
-- **gVisor rootless bloqueado en podman 3.4** (ver MT-18g); la alternativa es workers dedicados root-en-VM o podman ≥4.x.
+- **gVisor rootless sin límites**: validado con podman 4.9.3 (MT-18g) — ejecuta compiles (`--runtime-flag=ignore-cgroups`) pero no puede aplicar límites cgroup en `release-20261123.1` (escribe controllers en ancestros root-owned como `user.slice`; el modo systemd conecta al bus del sistema; `--rootless` es rechazado por `runsc create`). Sin límites no es aceptable para este sandbox → la vía endurecida es gVisor en workers root-en-VM (root: +38%, límites aplicados).
 
 ## Auditoría v1.2 (lab)
 

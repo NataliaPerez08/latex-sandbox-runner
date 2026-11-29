@@ -14,20 +14,20 @@ Estado v1.0.0: **GO condicionado** a beta privada multi-tenant (decisión y ries
 Nota: el paquete ghcr.io es privado por defecto; hacerlo público requiere un cambio manual en la UI (Package settings → Change visibility) — la API no lo expone.
 
 ## v1.2 — Security Hardening
-- [ ] Actualizar entorno Podman de laboratorio (requiere la VM: podman ≥4.x, p.ej. `pacman -S podman` en Arch)
-- [ ] Validar gVisor rootless (requiere podman ≥4.x + runsc en la VM; re-ejecutar MT-18g)
+- [x] Actualizar entorno Podman de laboratorio (lab con Ubuntu 24.04 + podman 4.9.3 + runsc `release-20261123.1` creado y validado; la repetición en la VM de referencia Arch sigue siendo requisito pre-promoción)
+- [x] Validar gVisor rootless (MT-18g: ejecuta con `--runtime-flag=ignore-cgroups` pero los límites cgroup NO son aplicables en esta release → workers endurecidos = gVisor root-en-VM; podman ≥4.x solo no desbloquea)
 - [x] Verificar cuotas después de reinicios (`TestQuotaAfterRestart`: sin slots filtrados, jobs recuperados terminales)
 - [x] Auditar aislamiento de snapshots y caché (hallazgos en SECURITY.md, sección "Auditoría v1.2")
 - [x] Revisar autenticación y rotación de tokens (constant-time ya existente; token-file 0600 ahora exigido al cargar; rotación = regenerar + reiniciar)
 - [ ] Realizar auditoría independiente (externa por definición; condición del SaaS público)
 
 ## v1.3 — Production Operations
-- [ ] Automatizar despliegue con Ansible
-- [ ] Configurar servicios systemd
-- [ ] Implementar monitoring y alertas
-- [ ] Documentar backup y restauración
-- [ ] Probar recuperación ante fallos
-- [ ] Crear runbooks operativos
+- [x] Automatizar despliegue con Ansible (`deploy/ansible/playbook.yml`: usuario dedicado, subids, linger, binarios de la release, imagen por digest, unidades, servicios)
+- [x] Configurar servicios systemd (`deploy/systemd/latex-sandbox-runner@.service` template + env files por servicio)
+- [x] Implementar monitoring y alertas (`deploy/monitoring/alerts.yml` sobre `/metrics` existente: API caída, cola saturada, ráfaga de fallos, sin éxitos)
+- [x] Documentar backup y restauración (RUNBOOK.md: worker sin estado, solo token-file y env files; datos de usuarios en sus stacks)
+- [x] Probar recuperación ante fallos (MT-19: kill -9 con job en curso → huérfano → restart → job failed + contenedor recolectado + submit nuevo OK)
+- [x] Crear runbooks operativos (RUNBOOK.md: despliegue, operación, recuperación, rotación, upgrade, incidentes)
 
 ## v1.4 — Private Beta
 - [ ] Desplegar Aldine con el Runner
