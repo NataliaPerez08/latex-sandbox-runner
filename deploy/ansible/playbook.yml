@@ -1,9 +1,9 @@
 - hosts: latex_runners
   become: true
   vars:
-    version: v1.0.0
+    version: v1.3.0
     repo: ghcr.io/nataliaperez08/latex-sandbox-runner
-    image_digest: sha256:9b0ad4a5216de321d83eaaf9ff55335be9b5dff1e3dddf5772d892680df0c148
+    image_digest: sha256:a98c5dd63d2096a3ff3392ca56edcca92dc02316cdca97b1b10f22c7f697f33b
     release_base: https://github.com/NataliaPerez08/latex-sandbox-runner/releases/download
     runner_user: latex
     state_dir: /var/lib/latex-sandbox-runner
