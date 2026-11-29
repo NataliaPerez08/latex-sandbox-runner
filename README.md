@@ -1,4 +1,4 @@
-# LaTeX Sandbox Runner — v0.1 (prototipo local)
+# LaTeX Sandbox Runner — v1.0.0
 
 CLI en Go sin dependencias externas. Compila un proyecto local estable con `main.tex` usando un contenedor efímero rootless Podman. No es un servicio público ni una certificación de seguridad.
 
