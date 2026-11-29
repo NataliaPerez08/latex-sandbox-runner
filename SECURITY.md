@@ -27,6 +27,12 @@ Superficies y mitigaciones (verificadas en MANUAL_TESTS):
 - **Ops de producción no implementadas**: respaldos, alertas y runbooks quedan fuera del lab.
 - **gVisor rootless bloqueado en podman 3.4** (ver MT-18g); la alternativa es workers dedicados root-en-VM o podman ≥4.x.
 
+## Auditoría v1.2 (lab)
+
+- **Autenticación**: comparación constant-time contra todos los tokens (sin salida temprana que filtre cuál matcheó, `server.go`); el token-file debe ser 0600 y ahora se rechaza al cargar si es legible por grupo/otros; rotación = regenerar el archivo y reiniciar (sin hot-reload por diseño; el restart es de segundos y `Recover()` recompone estados).
+- **Cuotas tras reinicio**: el contador inflight es por proceso (memoria); `Recover()` marca los jobs no terminales como `failed` (terminal), así que un reinicio no filtra slots de cuota. Verificado con `TestQuotaAfterRestart`: 429 con cuota llena → restart → job recuperado `failed` → submit aceptado → 429 de nuevo.
+- **Snapshots y caché**: los jobs viven en `JobsDir/<tenant>/<id>/` y toda operación sobre jobs ajenos es 404; los adaptadores snapshottean por copia a un dir temporal (el `DATA_DIR`/compile dirs nunca se montan en un job); el caché de PDF del adaptador Overleaf está keyeado por compile dir del CLSI (por proyecto-usuario) y el PDF inyectado son bytes no confiables que solo latexmk lee dentro del sandbox, invalidados por los checksums de `fdb_latexmk`; copyback de aux solo en éxito. No existe ruta de reutilización entre tenants.
+
 ## Políticas
 
 - **Actualizaciones**: imagen fijada por digest; tras reconstruir base o paquetes, re-validar MT-15 y MT-17 antes de desplegar.

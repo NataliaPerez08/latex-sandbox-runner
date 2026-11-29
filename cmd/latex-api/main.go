@@ -87,8 +87,14 @@ func run() error {
 }
 
 // loadTokens parses '<token> <tenant>' lines; '#' comments and blank lines
-// are skipped. A single-field line maps to tenant "default".
+// are skipped. A single-field line maps to tenant "default". The file must
+// not be readable by group or other (0600): it is a credential.
 func loadTokens(path string) (map[string]string, error) {
+	if st, err := os.Stat(path); err != nil {
+		return nil, err
+	} else if st.Mode().Perm()&0o077 != 0 {
+		return nil, fmt.Errorf("%s: token file must be 0600 (got %04o)", path, st.Mode().Perm())
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

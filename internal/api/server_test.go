@@ -517,6 +517,46 @@ func TestTenantQuotaBurst(t *testing.T) {
 	}
 }
 
+func TestQuotaAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	store := &runner.FileJobStore{Root: dir}
+	r := &runner.Runner{Executor: &mockExec{block: true}, Jobs: store, Artifacts: &runner.FSArtifactStore{}}
+	cfg := Config{
+		Runner: r, Jobs: store, Tokens: map[string]string{"test": "default"}, Image: "img", JobsDir: dir,
+		Queue: 2, Concurrency: 1, Quota: 1,
+	}
+	// First process: one running job fills the quota.
+	ts1 := httptest.NewServer(NewServer(context.Background(), cfg))
+	code, id := submit(t, ts1, map[string]string{"main.tex": "x"})
+	if code != 202 {
+		t.Fatal(code)
+	}
+	waitState(t, ts1, "test", id, "running")
+	if code, _ := submit(t, ts1, map[string]string{"main.tex": "x"}); code != 429 {
+		t.Fatal("quota not enforced before restart:", code)
+	}
+	// Restart: a new process over the same jobs dir recovers the job
+	// and must not leak quota slots from the previous run.
+	ts1.Close()
+	s2 := NewServer(context.Background(), cfg)
+	ts2 := httptest.NewServer(s2)
+	defer ts2.Close()
+	if err := s2.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if got := getState(t, ts2, id); got.State != "failed" {
+		t.Fatal("interrupted job not recovered:", got.State)
+	}
+	code, id2 := submit(t, ts2, map[string]string{"main.tex": "x"})
+	if code != 202 {
+		t.Fatal("quota leaked across restart:", code)
+	}
+	waitState(t, ts2, "test", id2, "running")
+	if code, _ := submit(t, ts2, map[string]string{"main.tex": "x"}); code != 429 {
+		t.Fatal("quota not re-enforced after restart:", code)
+	}
+}
+
 func TestMetrics(t *testing.T) {
 	ts, _ := newTestServer(t, &mockExec{}, nil)
 	_, id := submit(t, ts, map[string]string{"main.tex": "x"})

@@ -14,12 +14,12 @@ Estado v1.0.0: **GO condicionado** a beta privada multi-tenant (decisión y ries
 Nota: el paquete ghcr.io es privado por defecto; hacerlo público requiere un cambio manual en la UI (Package settings → Change visibility) — la API no lo expone.
 
 ## v1.2 — Security Hardening
-- [ ] Actualizar entorno Podman de laboratorio
-- [ ] Validar gVisor rootless
-- [ ] Verificar cuotas después de reinicios
-- [ ] Auditar aislamiento de snapshots y caché
-- [ ] Revisar autenticación y rotación de tokens
-- [ ] Realizar auditoría independiente
+- [ ] Actualizar entorno Podman de laboratorio (requiere la VM: podman ≥4.x, p.ej. `pacman -S podman` en Arch)
+- [ ] Validar gVisor rootless (requiere podman ≥4.x + runsc en la VM; re-ejecutar MT-18g)
+- [x] Verificar cuotas después de reinicios (`TestQuotaAfterRestart`: sin slots filtrados, jobs recuperados terminales)
+- [x] Auditar aislamiento de snapshots y caché (hallazgos en SECURITY.md, sección "Auditoría v1.2")
+- [x] Revisar autenticación y rotación de tokens (constant-time ya existente; token-file 0600 ahora exigido al cargar; rotación = regenerar + reiniciar)
+- [ ] Realizar auditoría independiente (externa por definición; condición del SaaS público)
 
 ## v1.3 — Production Operations
 - [ ] Automatizar despliegue con Ansible
