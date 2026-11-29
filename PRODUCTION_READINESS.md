@@ -3,13 +3,15 @@
 Estado v1.0.0: **GO condicionado** a beta privada multi-tenant (decisión y riesgo residual en [SECURITY.md](SECURITY.md)). Este documento lista las condiciones pendientes por fase antes de producción pública/SaaS. Ninguna fase habilita SaaS público por sí sola.
 
 ## v1.1 — Release Engineering
-- [ ] Confirmar licencia definitiva
-- [ ] Configurar CI/CD
-- [ ] Generar binarios e imágenes versionadas
-- [ ] Fijar imágenes por digest
-- [ ] Generar SBOM
-- [ ] Escanear dependencias y vulnerabilidades
-- [ ] Publicar primera release
+- [x] Confirmar licencia definitiva (Apache-2.0, desde v0.2)
+- [x] Configurar CI/CD (`.github/workflows/ci.yml`: vet/test/build en push/PR; imagen en tags `v*`)
+- [x] Generar binarios e imágenes versionadas (binario linux/amd64 en release; `ghcr.io/nataliaperez08/latex-sandbox-runner:v1.0.0`)
+- [x] Fijar imágenes por digest (digest registrado en las notas de la release v1.0.0)
+- [x] Generar SBOM (CycloneDX adjunto a la release)
+- [x] Escanear dependencias y vulnerabilidades (trivy: 9 CVEs con fix disponible, 0 CRITICAL; reporte adjunto)
+- [x] Publicar primera release (v1.0.0)
+
+Nota: el paquete ghcr.io es privado por defecto; hacerlo público requiere un cambio manual en la UI (Package settings → Change visibility) — la API no lo expone.
 
 ## v1.2 — Security Hardening
 - [ ] Actualizar entorno Podman de laboratorio
