@@ -1,0 +1,99 @@
+# Inventario REAL — completado por discovery 2026-11-30 (tools/discovery.sh via tailnet).
+# null = pendiente del operador. Sin credenciales. Valores "propuesto" requieren aprobación.
+project: latex-hosting-infra
+stage: private-beta
+proxmox:
+  cluster_name: lab
+  clustered: true
+  quorum_status: quorate (2/2 votos, knet, secure auth on)
+  nodes:
+    - role: app
+      name: proxmox
+      management_address: 100.115.215.49   # tailnet; SSH por llave verificado
+      version: pve-manager/9.2.32
+      cpu_model: Intel i3-8109U (2C/4T)
+      free_vcpu_budget: 2                  # 4 vCPU totales compartidas con 7 CTs + 1 VM
+      available_ram_mib: 6900
+      storage_id: local-lvm
+      free_storage_gib: 295
+      bridge: vmbr0
+    - role: worker
+      name: pve2
+      management_address: 100.119.184.91    # tailnet; SSH por llave verificado
+      version: pve-manager/9.2.31
+      cpu_model: Intel i3-8109U (2C/4T)
+      free_vcpu_budget: 2
+      available_ram_mib: 8300
+      storage_id: local-lvm
+      free_storage_gib: 232
+      bridge: vmbr0
+  # Preservar sin cambios (IDs verificados 2026-11-30):
+  # nodo proxmox: VM 102 debian12; CT 100 development, 112 nextcloud, 120 git-ct,
+  #   121 dev-instagram, 126 codex, 200 monitoring, 201 cloudflared (conector existente)
+  # nodo pve2: CT 101 OpenClaw, 110 overleaf, 111 loki-ct, 122 exit-node, 123 jitsi,
+  #   124 kavita, 125 hammer, 127 rustfs
+  existing_services_preserved: [debian12, development, nextcloud, git-ct, dev-instagram, codex, monitoring, cloudflared, OpenClaw, overleaf, loki-ct, exit-node, jitsi, kavita, hammer, rustfs]
+  backup_target_id: null                   # OJO: no existe ningún job de backup hoy (pvesh /cluster/backup = [])
+network:
+  management_cidr: 100.64.0.0/10            # tailnet (acceso administrativo actual)
+  beta_cidr: 10.10.0.0/24                  # DESPLEGADO sobre vmbr0; alias 10.10.0.1 (proxmox) / 10.10.0.2 (pve2)
+  vlan_id: null                            # switch sin VLANs -> separación por subnet + iptables (INPUT/FORWARD DROP a rangos privados y tailnet)
+  gateway: 10.10.0.1 (app) / 10.10.0.2 (worker)  # NAT por nodo via wifi, igual que CTs existentes
+  dns_resolvers: [1.1.1.1]                 # aplicado via cloud-init
+  admin_source_cidr: 100.64.0.0/10         # gestión solo por tailnet (salto SSH por nodo)
+  runner_private_port: 8080                # latex-api default; bind a IP tailnet de la VM + token
+  ipv6_policy: sin ruta default IPv6 en VMs (verificado); revisar en BETA-02
+vms:
+  app:
+    name: latex-app
+    vmid: 130                              # creado 2026-11-30, corriendo en proxmox
+    address: 10.10.0.10                    # desplegado; admin via salto SSH por el nodo
+    vcpu: 2
+    ram_mib: 3072
+    disk_gib: 60
+    os: Ubuntu Server 24.04 LTS (noble cloud image, SHA256 04e8f246 verificado)
+    aldine_origin_port: 8080               # aldine-app-1 en 127.0.0.1:8080 (map 127.0.0.1:8080:3000, decidido en D4)
+    tailscale_ip: 100.70.136.68
+  worker:
+    name: latex-worker
+    vmid: 131                              # creado 2026-11-30, corriendo en pve2
+    address: 10.10.0.20                    # desplegado; admin via salto SSH por el nodo
+    vcpu: 2
+    ram_mib: 5120
+    disk_gib: 80
+    os: Ubuntu Server 24.04 LTS (noble cloud image, SHA256 04e8f246 verificado)
+    tailscale_ip: 100.83.27.14             # latex-api escucha aqui (100.83.27.14:8080)
+cloudflare:
+  existing_account_alias: null
+  existing_zone: null                      # PENDIENTE: dominio
+  current_connector_location: CT 201 cloudflared en nodo proxmox (servicio activo; no tocar)
+  existing_tunnel_names: [pve-tunnel]      # existente, gestionado en dashboard; token sin permiso account-level para enumerar
+  management_mode_existing: remote (dashboard)
+  new_tunnel_name: null                    # NO se crea túnel dedicado (decisión del operador 2026-11-30)
+  new_connector_location: CT 201 (conector existente pve-tunnel, sin cambios)
+  new_tunnel_transport: SSH autenticado CT201 -> cforigin@10.10.0.10 (clave from=172.20.0.21, permitopen=127.0.0.1:8080); Aldine loopback-only
+  beta_hostname: latexbeta.nataliaperez.online
+  access_application_name: latex-beta
+  access_identity_provider: "one-time PIN por correo (Allow: nataliaapr08@gmail.com)"
+  # Invitados: introducir identidades en panel, no en Git.
+releases:
+  runner_commit_reported: '2fd5824'
+  runner_full_sha: 2fd5824a943edc11b51dc6e2e100e547b2034d26
+  runner_version: v1.3.3
+  # Aldine v1.26.0, SHA completo verificado en checkout de latex-app (2026-11-30).
+  aldine_full_sha: 61c7dd9bf38acf060682d9198696ef5c38c57e23
+  aldine_version: v1.26.0
+  # El adaptador (cmd/aldine-adapter) vive en este mismo repo, misma revisión que el Runner.
+  adapter_ref: 2fd5824a943edc11b51dc6e2e100e547b2034d26
+  # Imagen v1.3.3 publicada (release 2026-12-01): agrega texlive-latex-extra (lipsum).
+  image_digests:
+    - 'ghcr.io/nataliaperez08/latex-sandbox-runner@sha256:18dc75d2a072796a1e2d0e58fa59975439614b7f4da6407d39f22e79ea6a6acb'
+  runner_repository_url: https://github.com/NataliaPerez08/latex-sandbox-runner
+  aldine_repository_url: https://github.com/trahloff/aldine
+operations:
+  initial_user_limit: 5
+  proposed_global_job_limit: 2
+  backup_destination_alias: S3/R2 externo (bucket dedicado, cifrado restic)  # decisión 2026-12-01; credenciales fuera del repo
+  smtp_provider_alias: Gmail SMTP (app password, STARTTLS 587)              # decisión 2026-12-01; credenciales fuera del repo
+  security_contact_alias: nataliaapr08@gmail.com                            # decisión 2026-12-01
+  approval: pending
