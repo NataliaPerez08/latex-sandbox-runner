@@ -8,6 +8,10 @@ User=latex
 Group=latex
 Environment=XDG_RUNTIME_DIR=/run/user/%U
 EnvironmentFile=/etc/latex-sandbox-runner/%i.env
+# Esperar a que podman rootless este listo: en boot compite con logind/tailscaled
+# y sin esto el servicio cicla en fallos (~2 min) hasta que el runtime aparece.
+# Hereda XDG_RUNTIME_DIR del EnvironmentFile.
+ExecStartPre=/bin/sh -c 'until podman info >/dev/null 2>&1; do sleep 2; done'
 ExecStart=/usr/local/bin/%i $FLAGS
 Restart=on-failure
 RestartSec=2
