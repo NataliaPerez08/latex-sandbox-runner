@@ -57,21 +57,35 @@ func main() {
 	addr := flag.String("addr", ":4020", "listen address (Aldine COMPILER_URL)")
 	data := flag.String("data-dir", "", "Aldine DATA_DIR (projects volume, required)")
 	apiURL := flag.String("api", "http://127.0.0.1:8080", "latex-sandbox-runner compile API")
-	tokenFile := flag.String("api-token-file", "", "token file for the API (required)")
+	tokenFile := flag.String("api-token-file", "", "token file for the API (fallback $CREDENTIALS_DIRECTORY/worker-token)")
 	image := flag.String("image", "localhost/latex-sandbox-runner:dev", "sandbox image (has synctex) for lookups")
+	authFile := flag.String("auth-file", "", "inbound bearer token registry (JSON; fallback $CREDENTIALS_DIRECTORY/adapter-auth.json)")
 	flag.Parse()
-	if *data == "" || *tokenFile == "" {
-		log.Fatal("-data-dir and -api-token-file are required")
+	if *data == "" {
+		log.Fatal("-data-dir is required")
+	}
+	*tokenFile = credentialPath(*tokenFile, "worker-token")
+	*authFile = credentialPath(*authFile, "adapter-auth.json")
+	if *tokenFile == "" || *authFile == "" {
+		log.Fatal("-api-token-file and -auth-file (or CREDENTIALS_DIRECTORY credentials) are required")
 	}
 	token, err := os.ReadFile(*tokenFile)
 	if err != nil {
 		log.Fatal(err)
 	}
+	root, err := filepath.Abs(*data)
+	if err != nil {
+		log.Fatal(err)
+	}
+	auth, err := loadAuthConfig(*authFile, root)
+	if err != nil {
+		log.Fatalf("inbound authentication configuration: %v", err)
+	}
 	a := &adapter{
 		apiURL: strings.TrimRight(*apiURL, "/"),
 		token:  strings.TrimSpace(string(token)),
 		image:  *image,
-		data:   *data,
+		data:   root,
 		jobs:   map[string]string{},
 	}
 	mux := http.NewServeMux()
@@ -81,7 +95,10 @@ func main() {
 	mux.HandleFunc("GET /health", a.handleHealth)
 	mux.HandleFunc("GET /catalog", a.handleCatalog)
 	mux.HandleFunc("POST /format", a.handleFormat)
-	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	mux.HandleFunc("GET /healthz", a.handleHealth)
+	mux.HandleFunc("GET /readyz", a.handleReady)
+	// Fail closed: no route is reachable without a valid bearer token.
+	srv := &http.Server{Addr: *addr, Handler: a.withAuth(auth, mux), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	errCh := make(chan error, 1)
@@ -113,11 +130,11 @@ func (a *adapter) projectRoot(projectDir string) (string, error) {
 	if projectDir == "" || strings.Contains(projectDir, "..") || strings.Contains(projectDir, "\x00") {
 		return "", errors.New("invalid projectDir")
 	}
-	abs := filepath.Join(a.data, filepath.FromSlash(projectDir))
 	root, err := filepath.Abs(a.data)
 	if err != nil {
 		return "", err
 	}
+	abs := filepath.Join(root, filepath.FromSlash(projectDir))
 	if abs != root && !strings.HasPrefix(abs, root+string(os.PathSeparator)) {
 		return "", errors.New("projectDir escapes DATA_DIR")
 	}
@@ -146,9 +163,13 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 	if body.RootFile == "" {
 		body.RootFile = "main.tex" // Aldine's default
 	}
-	absDir, err := a.projectRoot(body.ProjectDir)
+	absDir, err := a.authorizedProject(r, body.ProjectDir)
 	if err != nil {
-		badRequest(w, err)
+		if errors.Is(err, errProjectForbidden) {
+			forbidden(w)
+		} else {
+			badRequest(w, err)
+		}
 		return
 	}
 	if !runner.ValidRootFile(filepath.ToSlash(body.RootFile)) {
@@ -190,8 +211,8 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, fmt.Errorf("sandbox submit failed: %v", err))
 		return
 	}
-	a.setJob(body.ProjectDir, jobID)
-	defer a.delJob(body.ProjectDir, jobID)
+	a.setJob(absDir, jobID)
+	defer a.delJob(absDir, jobID)
 	state, err := a.wait(r.Context(), jobID)
 	if err != nil {
 		badRequest(w, fmt.Errorf("sandbox job failed: %v", err))
@@ -417,6 +438,11 @@ func (a *adapter) wait(ctx context.Context, jobID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			return "", fmt.Errorf("worker poll answered %d: %s", resp.StatusCode, b)
+		}
 		err = json.NewDecoder(resp.Body).Decode(&v)
 		resp.Body.Close()
 		if err != nil {
@@ -451,20 +477,6 @@ func (a *adapter) fetchArtifact(jobID, name string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, maxInput))
 }
 
-func (a *adapter) setJob(projectDir, jobID string) {
-	a.mu.Lock()
-	a.jobs[projectDir] = jobID
-	a.mu.Unlock()
-}
-
-func (a *adapter) delJob(projectDir, jobID string) {
-	a.mu.Lock()
-	if a.jobs[projectDir] == jobID {
-		delete(a.jobs, projectDir)
-	}
-	a.mu.Unlock()
-}
-
 func (a *adapter) handleStop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ProjectDir string `json:"projectDir"`
@@ -473,13 +485,16 @@ func (a *adapter) handleStop(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, errors.New("invalid JSON body"))
 		return
 	}
-	if _, err := a.projectRoot(body.ProjectDir); err != nil {
-		badRequest(w, err)
+	absDir, err := a.authorizedProject(r, body.ProjectDir)
+	if err != nil {
+		if errors.Is(err, errProjectForbidden) {
+			forbidden(w)
+		} else {
+			badRequest(w, err)
+		}
 		return
 	}
-	a.mu.Lock()
-	jobID := a.jobs[body.ProjectDir]
-	a.mu.Unlock()
+	jobID := a.getJob(absDir)
 	stopped := 0
 	if jobID != "" {
 		req, err := http.NewRequestWithContext(r.Context(), "DELETE", a.apiURL+"/v1/jobs/"+jobID, nil)
@@ -501,6 +516,30 @@ func (a *adapter) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"thumbnails":  "none",
 		"latexindent": map[string]any{"available": false, "error": "not delegated to the sandbox"},
 	})
+}
+
+// handleReady reports dependency health. It is authenticated like every
+// other route; monitoring must present a read-only bearer token.
+func (a *adapter) handleReady(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", a.apiURL+"/healthz", nil)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "worker unavailable"})
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+a.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "worker unavailable"})
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "worker unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "worker": "ok"})
 }
 
 func (a *adapter) handleCatalog(w http.ResponseWriter, r *http.Request) {
@@ -534,9 +573,13 @@ func (a *adapter) handleSynctex(w http.ResponseWriter, r *http.Request) {
 	if body.RootFile == "" {
 		body.RootFile = "main.tex" // Aldine's default
 	}
-	absDir, err := a.projectRoot(body.ProjectDir)
+	absDir, err := a.authorizedProject(r, body.ProjectDir)
 	if err != nil {
-		badRequest(w, err)
+		if errors.Is(err, errProjectForbidden) {
+			forbidden(w)
+		} else {
+			badRequest(w, err)
+		}
 		return
 	}
 	if !runner.ValidRootFile(filepath.ToSlash(body.RootFile)) {
