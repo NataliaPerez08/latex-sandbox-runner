@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-// deadline bounds one execution, including cleanup, past the runtime's own 120s timeout.
+// deadline bounds one execution, past the runtime's own 120s timeout. Cleanup
+// after the run has its own 15s budget (see PodmanExecutor.Execute), so the
+// worst-case wall time exceeds this value; the comment used to imply otherwise.
 const deadline = 135 * time.Second
 
 // Executor runs one prepared job and returns the raw artifact archive.
@@ -43,6 +45,8 @@ type Runner struct {
 	Executor  Executor
 	Jobs      JobStore
 	Artifacts ArtifactStore
+	// WorkDir holds staging directories; empty means the system temp dir.
+	WorkDir string
 }
 
 // Run stages a bounded copy of the input, executes it and stores artifacts.
@@ -50,7 +54,7 @@ type Runner struct {
 func (r *Runner) Run(ctx context.Context, job *Job) error {
 	job.State = StatePreparing
 	_ = r.Jobs.Save(ctx, job)
-	staged, err := os.MkdirTemp("", "latex-job-")
+	staged, err := os.MkdirTemp(r.WorkDir, "latex-job-")
 	if err != nil {
 		return err
 	}
