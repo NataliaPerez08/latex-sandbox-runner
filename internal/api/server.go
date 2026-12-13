@@ -42,6 +42,13 @@ type Config struct {
 	RatePerMin  int           // max POST /v1/jobs per minute; 0 = unlimited
 	Quota       int           // max active jobs per tenant; 0 = unlimited
 	Retention   time.Duration // delete finished jobs older than this; 0 = disabled
+	// CleanupInterval controls periodic retention scans; 0 uses a 5m default.
+	CleanupInterval time.Duration
+	// StorageBudget caps bytes reserved for job directories; 0 = unlimited.
+	StorageBudget int64
+	// MetricsAdminTokens grants access to /metrics (operational/admin view).
+	// Tokens not present here receive 403 on /metrics.
+	MetricsAdminTokens map[string]struct{}
 }
 
 type jobControl struct {
@@ -61,9 +68,10 @@ type Server struct {
 	base     context.Context
 	mux      *http.ServeMux
 	window   struct {
-		mu     sync.Mutex
-		minute int64
-		count  int
+		mu      sync.Mutex
+		minute  int64
+		count   int
+		tenants map[string]int // tenant -> submissions in the current minute
 	}
 	metrics struct {
 		mu     sync.Mutex
@@ -71,6 +79,9 @@ type Server struct {
 	}
 	inflightMu sync.Mutex
 	inflight   map[string]int // tenant -> accepted-but-not-terminal jobs
+	storage    storageAccount
+	cleanupMu  sync.Mutex
+	cleanupWG  sync.WaitGroup
 }
 
 func NewServer(base context.Context, cfg Config) *Server {
@@ -80,9 +91,16 @@ func NewServer(base context.Context, cfg Config) *Server {
 	if cfg.Concurrency < 1 {
 		cfg.Concurrency = 1
 	}
+	if cfg.Retention > 0 && cfg.CleanupInterval <= 0 {
+		cfg.CleanupInterval = 5 * time.Minute
+	}
 	s := &Server{cfg: cfg, base: base, queue: make(chan string, cfg.Queue)}
 	s.metrics.counts = map[string]map[string]int{}
 	s.inflight = map[string]int{}
+	s.storage.init(cfg.StorageBudget)
+	if cfg.StorageBudget > 0 {
+		s.recountStorage()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/jobs", s.handleSubmit)
 	mux.HandleFunc("GET /v1/jobs/{id}", s.handleGet)
@@ -95,6 +113,7 @@ func NewServer(base context.Context, cfg Config) *Server {
 		go s.worker()
 	}
 	if cfg.Retention > 0 {
+		s.cleanupWG.Add(1)
 		go s.retentionLoop()
 	}
 	return s
@@ -102,9 +121,13 @@ func NewServer(base context.Context, cfg Config) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/v1/") || r.URL.Path == "/metrics" {
-		tenant, ok := s.authorized(r)
+		tenant, admin, ok := s.authorized(r)
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "missing or invalid bearer token")
+			return
+		}
+		if r.URL.Path == "/metrics" && !admin {
+			writeError(w, http.StatusForbidden, "metrics access requires admin token")
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), tenantKey{}, tenant))
@@ -119,25 +142,27 @@ func tenantFrom(r *http.Request) string {
 	return t
 }
 
-// authorized resolves the bearer token to a tenant. All tokens are compared
-// so timing does not reveal which one matched.
-func (s *Server) authorized(r *http.Request) (string, bool) {
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || got == "" {
-		return "", false
+// authorized resolves the bearer token to a tenant and admin role. All tokens
+// are compared so timing does not reveal which one matched.
+func (s *Server) authorized(r *http.Request) (tenant string, admin bool, ok bool) {
+	got, pref := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !pref || got == "" {
+		return "", false, false
 	}
-	var tenant string
-	found := false
 	for tok, t := range s.cfg.Tokens {
 		if subtle.ConstantTimeCompare([]byte(got), []byte(tok)) == 1 {
-			tenant, found = t, true
+			tenant = t
+			_, admin = s.cfg.MetricsAdminTokens[tok]
+			ok = true
 		}
 	}
-	return tenant, found
+	return tenant, admin, ok
 }
 
-// allowSubmit is a fixed-window global rate limit on submissions.
-func (s *Server) allowSubmit() bool {
+// allowSubmit is a fixed-window rate limit: RatePerMin per tenant, with a
+// global ceiling of RatePerMin times the number of tokens so one tenant
+// cannot exhaust the shared submission budget for everyone.
+func (s *Server) allowSubmit(tenant string) bool {
 	if s.cfg.RatePerMin <= 0 {
 		return true
 	}
@@ -146,10 +171,19 @@ func (s *Server) allowSubmit() bool {
 	now := time.Now().Unix() / 60
 	if now != s.window.minute {
 		s.window.minute, s.window.count = now, 0
+		s.window.tenants = map[string]int{}
 	}
-	if s.window.count >= s.cfg.RatePerMin {
+	if s.window.tenants[tenant] >= s.cfg.RatePerMin {
 		return false
 	}
+	globalCap := s.cfg.RatePerMin * len(s.cfg.Tokens)
+	if globalCap < s.cfg.RatePerMin {
+		globalCap = s.cfg.RatePerMin
+	}
+	if s.window.count >= globalCap {
+		return false
+	}
+	s.window.tenants[tenant]++
 	s.window.count++
 	return true
 }
@@ -220,7 +254,7 @@ func drainBody(r *http.Request) {
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	tenant := tenantFrom(r)
-	if !s.allowSubmit() {
+	if !s.allowSubmit(tenant) {
 		drainBody(r)
 		writeError(w, http.StatusTooManyRequests, "submission rate limit exceeded")
 		return
@@ -263,6 +297,16 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if !s.reserveStorage(job.ID) {
+		drainBody(r)
+		writeError(w, http.StatusInsufficientStorage, "storage budget exceeded")
+		return
+	}
+	defer func() {
+		if !accepted {
+			s.releaseStorage(job.ID)
+		}
+	}()
 	job.Tenant = tenant
 	job.IdempotencyKey = r.Header.Get("Idempotency-Key")
 	dir := filepath.Join(s.cfg.JobsDir, tenant, job.ID)
@@ -304,8 +348,19 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	ctl := &jobControl{tenant: tenant}
 	ctl.ctx, ctl.cancel = context.WithCancel(s.base)
 	s.controls.Store(job.ID, ctl)
+	// Non-blocking enqueue: if a concurrent submit filled the queue after the
+	// check above, fail cleanly instead of blocking while holding the quota
+	// and storage reservations (NEW-05).
+	select {
+	case s.queue <- job.ID:
+	default:
+		s.controls.Delete(job.ID)
+		ctl.cancel()
+		os.RemoveAll(dir)
+		writeError(w, http.StatusServiceUnavailable, "queue full")
+		return
+	}
 	accepted = true
-	s.queue <- job.ID
 	w.Header().Set("Location", "/v1/jobs/"+job.ID)
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": job.ID})
 }
@@ -501,6 +556,8 @@ func (s *Server) handleArtifact(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMetrics exposes operational counters; no document data is included.
+// Per-tenant counters are admin-only (SBXR-05/R5): tenant tokens get 403 at
+// the auth gate. Global queue depth is operational and contains no tenant data.
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	var b strings.Builder
 	b.WriteString("# TYPE jobs_total counter\n")
@@ -564,19 +621,25 @@ func (s *Server) runJob(id string) {
 }
 
 // Recover marks jobs left non-terminal by a previous process as failed.
+// These jobs are orphans: this process owns execution and it restarted, so no
+// runtime is still attached. The transition is terminal and idempotent.
 func (s *Server) Recover() error {
 	jobs, err := s.cfg.Jobs.List(context.Background())
 	if err != nil {
 		return err
 	}
+	now := time.Now()
 	for _, j := range jobs {
 		if !terminal(j.State) {
 			j.State = runner.StateFailed
 			j.Error = "interrupted by server restart"
+			if j.Ended.IsZero() {
+				j.Ended = now
+			}
 			if err := s.cfg.Jobs.Save(context.Background(), j); err != nil {
 				return err
 			}
-			log.Printf("recovered job %s: failed (interrupted by restart)", j.ID)
+			log.Printf("recovered orphan job %s: marked failed (interrupted by restart)", j.ID)
 		}
 	}
 	return nil
@@ -598,9 +661,19 @@ func (s *Server) CollectOrphans() {
 	}
 }
 
+// WaitCleanup blocks until the retention loop has stopped. It returns
+// immediately when retention is disabled.
+func (s *Server) WaitCleanup() {
+	s.cleanupWG.Wait()
+}
+
 // retentionLoop periodically deletes finished jobs older than Retention.
+// It runs one scan at startup, then on the configured interval. Cleanup is
+// serialized so a slow scan does not overlap with the next tick or a manual call.
 func (s *Server) retentionLoop() {
-	t := time.NewTicker(5 * time.Minute)
+	defer s.cleanupWG.Done()
+	s.Cleanup(time.Now())
+	t := time.NewTicker(s.cfg.CleanupInterval)
 	defer t.Stop()
 	for {
 		select {
@@ -613,8 +686,14 @@ func (s *Server) retentionLoop() {
 }
 
 // Cleanup removes terminal jobs whose retention window has expired,
-// together with their inputs, artifacts and state.
+// together with their inputs, artifacts and state. It is safe to call
+// concurrently and is idempotent; a failed removal is retried on the next scan.
 func (s *Server) Cleanup(now time.Time) {
+	if s.cfg.Retention <= 0 {
+		return
+	}
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	jobs, err := s.cfg.Jobs.List(context.Background())
 	if err != nil {
 		log.Printf("retention scan failed: %v", err)
@@ -626,9 +705,10 @@ func (s *Server) Cleanup(now time.Time) {
 		}
 		dir := filepath.Join(s.cfg.JobsDir, j.Tenant, j.ID)
 		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("retention removal failed for %s: %v", j.ID, err)
+			log.Printf("retention removal failed for job %s: %v", j.ID, err)
 			continue
 		}
-		log.Printf("retention: removed job %s (tenant %s)", j.ID, j.Tenant)
+		s.releaseStorage(j.ID)
+		log.Printf("retention: removed expired job %s", j.ID)
 	}
 }
