@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -33,8 +34,10 @@ func run() error {
 	rate := flag.Int("rate", 60, "max submissions per minute (0 = unlimited)")
 	quota := flag.Int("quota", 4, "max active jobs per tenant (0 = unlimited)")
 	retention := flag.Duration("retention", 24*time.Hour, "delete finished jobs older than this (0 = disabled)")
+	cleanupInterval := flag.Duration("cleanup-interval", 5*time.Minute, "interval between retention scans (0 = 5m default when retention enabled)")
+	storageBudget := flag.Int64("storage-budget-mib", 10240, "max MiB reserved for job directories (0 = unlimited)")
 	flag.Parse()
-	tokens, err := loadTokens(*tokenFile)
+	tokens, admins, err := loadTokens(*tokenFile)
 	if err != nil {
 		return err
 	}
@@ -47,19 +50,30 @@ func run() error {
 	if err := os.MkdirAll(*jobsDir, 0700); err != nil {
 		return err
 	}
+	workDir := filepath.Join(*jobsDir, ".work")
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		return err
+	}
+	if err := runner.SweepWorkDir(workDir); err != nil {
+		return err
+	}
+	executor.WorkDir = workDir
 	store := &runner.FileJobStore{Root: *jobsDir}
-	r := &runner.Runner{Executor: executor, Jobs: store, Artifacts: &runner.FSArtifactStore{}}
+	r := &runner.Runner{Executor: executor, Jobs: store, Artifacts: &runner.FSArtifactStore{}, WorkDir: workDir}
 	srv := api.NewServer(ctx, api.Config{
-		Runner:      r,
-		Jobs:        store,
-		Tokens:      tokens,
-		Image:       *image,
-		JobsDir:     *jobsDir,
-		Queue:       *queue,
-		Concurrency: *concurrency,
-		RatePerMin:  *rate,
-		Quota:       *quota,
-		Retention:   *retention,
+		Runner:             r,
+		Jobs:               store,
+		Tokens:             tokens,
+		Image:              *image,
+		JobsDir:            *jobsDir,
+		Queue:              *queue,
+		Concurrency:        *concurrency,
+		RatePerMin:         *rate,
+		Quota:              *quota,
+		Retention:          *retention,
+		CleanupInterval:    *cleanupInterval,
+		StorageBudget:      *storageBudget << 20,
+		MetricsAdminTokens: admins,
 	})
 	if err := srv.Recover(); err != nil {
 		return err
@@ -78,28 +92,32 @@ func run() error {
 	log.Printf("compile API listening on %s (jobs: %s, tenants: %d)", *addr, *jobsDir, len(tokens))
 	select {
 	case err := <-errCh:
+		srv.WaitCleanup()
 		return err
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return httpSrv.Shutdown(shutdownCtx)
+		err := httpSrv.Shutdown(shutdownCtx)
+		srv.WaitCleanup()
+		return err
 	}
 }
 
 // loadTokens parses '<token> <tenant>' lines; '#' comments and blank lines
 // are skipped. A single-field line maps to tenant "default". The file must
 // not be readable by group or other (0600): it is a credential.
-func loadTokens(path string) (map[string]string, error) {
+func loadTokens(path string) (map[string]string, map[string]struct{}, error) {
 	if st, err := os.Stat(path); err != nil {
-		return nil, err
+		return nil, nil, err
 	} else if st.Mode().Perm()&0o077 != 0 {
-		return nil, fmt.Errorf("%s: token file must be 0600 (got %04o)", path, st.Mode().Perm())
+		return nil, nil, fmt.Errorf("%s: token file must be 0600 (got %04o)", path, st.Mode().Perm())
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	tokens := map[string]string{}
+	admins := map[string]struct{}{}
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -109,22 +127,30 @@ func loadTokens(path string) (map[string]string, error) {
 		if len(fields) == 1 {
 			fields = append(fields, "default")
 		}
-		if len(fields) != 2 {
-			return nil, fmt.Errorf("%s: invalid token line: %q", path, line)
+		if len(fields) != 2 && len(fields) != 3 {
+			return nil, nil, fmt.Errorf("%s: invalid token line: %q", path, line)
 		}
 		tok, tenant := fields[0], fields[1]
 		if !validTenant(tenant) {
-			return nil, fmt.Errorf("%s: invalid tenant name: %q", path, tenant)
+			return nil, nil, fmt.Errorf("%s: invalid tenant name: %q", path, tenant)
 		}
 		if _, dup := tokens[tok]; dup {
-			return nil, fmt.Errorf("%s: duplicate token", path)
+			return nil, nil, fmt.Errorf("%s: duplicate token", path)
+		}
+		if len(fields) == 3 {
+			switch fields[2] {
+			case "admin":
+				admins[tok] = struct{}{}
+			default:
+				return nil, nil, fmt.Errorf("%s: invalid token role: %q", path, fields[2])
+			}
 		}
 		tokens[tok] = tenant
 	}
 	if len(tokens) == 0 {
-		return nil, errors.New("empty token file")
+		return nil, nil, errors.New("empty token file")
 	}
-	return tokens, nil
+	return tokens, admins, nil
 }
 
 // validTenant restricts tenant names used in storage paths.

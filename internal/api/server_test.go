@@ -558,7 +558,9 @@ func TestQuotaAfterRestart(t *testing.T) {
 }
 
 func TestMetrics(t *testing.T) {
-	ts, _ := newTestServer(t, &mockExec{}, nil)
+	ts, _ := newTestServer(t, &mockExec{}, func(c *Config) {
+		c.MetricsAdminTokens = map[string]struct{}{"test": {}}
+	})
 	_, id := submit(t, ts, map[string]string{"main.tex": "x"})
 	waitState(t, ts, "test", id, "succeeded")
 	if r := doReq(t, "GET", ts.URL+"/metrics", "", nil, "", ""); r.StatusCode != 401 {
