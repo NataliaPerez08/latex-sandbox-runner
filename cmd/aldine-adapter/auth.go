@@ -16,10 +16,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 )
 
 type tokenIdentity struct {
@@ -123,8 +126,82 @@ func identityFrom(r *http.Request) *requestIdentity {
 	return id
 }
 
+// authHolder serves the inbound registry and reloads it whenever the file's
+// size or modification time changes, so allowlist updates apply without a
+// restart. A registry that fails validation is refused (fail closed) until the
+// file is corrected; the previous allowlist is never kept in its place.
+type authHolder struct {
+	path        string
+	dataRoot    string
+	workerToken string
+
+	mu     sync.Mutex
+	loaded bool
+	stamp  fileStamp
+	cfg    *authConfig
+	err    error
+}
+
+type fileStamp struct {
+	size int64
+	mod  time.Time
+}
+
+func newAuthHolder(path, dataRoot, workerToken string) (*authHolder, error) {
+	h := &authHolder{path: path, dataRoot: dataRoot, workerToken: workerToken}
+	if _, err := h.current(); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (h *authHolder) current() (*authConfig, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	st, err := os.Stat(h.path)
+	if err != nil {
+		return nil, fmt.Errorf("stat auth file: %w", err)
+	}
+	stamp := fileStamp{size: st.Size(), mod: st.ModTime()}
+	if !h.loaded || stamp != h.stamp {
+		h.loaded = true
+		h.stamp = stamp
+		h.cfg, h.err = h.load()
+		if h.err != nil {
+			log.Printf("inbound auth registry rejected: %v", h.err)
+		} else {
+			log.Printf("inbound auth registry loaded")
+		}
+	}
+	return h.cfg, h.err
+}
+
+func (h *authHolder) load() (*authConfig, error) {
+	cfg, err := loadAuthConfig(h.path, h.dataRoot)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.contains(h.workerToken) {
+		return nil, errors.New("inbound and worker tokens must differ")
+	}
+	return cfg, nil
+}
+
 func (a *adapter) withAuth(cfg *authConfig, next http.Handler) http.Handler {
+	return a.withAuthSource(func() (*authConfig, error) { return cfg, nil }, next)
+}
+
+func (a *adapter) withAuthHolder(h *authHolder, next http.Handler) http.Handler {
+	return a.withAuthSource(h.current, next)
+}
+
+func (a *adapter) withAuthSource(source func() (*authConfig, error), next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg, err := source()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "inbound auth registry unavailable"})
+			return
+		}
 		// Exactly one Authorization value is accepted. Duplicate headers are
 		// rejected instead of letting intermediaries pick one.
 		values := r.Header.Values("Authorization")

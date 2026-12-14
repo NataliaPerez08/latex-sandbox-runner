@@ -77,13 +77,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	auth, err := loadAuthConfig(*authFile, root)
+	workerToken := strings.TrimSpace(string(token))
+	auth, err := newAuthHolder(*authFile, root, workerToken)
 	if err != nil {
 		log.Fatalf("inbound authentication configuration: %v", err)
-	}
-	workerToken := strings.TrimSpace(string(token))
-	if auth.contains(workerToken) {
-		log.Fatal("inbound and worker tokens must differ")
 	}
 	a := &adapter{
 		apiURL: strings.TrimRight(*apiURL, "/"),
@@ -102,7 +99,7 @@ func main() {
 	mux.HandleFunc("GET /healthz", a.handleHealth)
 	mux.HandleFunc("GET /readyz", a.handleReady)
 	// Fail closed: no route is reachable without a valid bearer token.
-	srv := &http.Server{Addr: *addr, Handler: a.withAuth(auth, mux), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: a.withAuthHolder(auth, mux), ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	errCh := make(chan error, 1)

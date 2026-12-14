@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,72 @@ func TestWithAuthFailClosed(t *testing.T) {
 				t.Fatalf("got %d, want %d", w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestAuthHolderReloadsWhenFileChanges(t *testing.T) {
+	dir := t.TempDir()
+	dataRoot := filepath.Join(dir, "data")
+	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "auth.json")
+	tok := "0123456789abcdef0123456789abcdef"
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"tokens":{"` + tok + `":{"tenant":"aldine","projects":[]}}}`)
+
+	h, err := newAuthHolder(path, dataRoot, "worker-token-different-from-inbound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := filepath.Abs(dataRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectKey := filepath.Join(root, "projects", "p1")
+
+	seen := func(r *http.Request) bool {
+		id := identityFrom(r)
+		if id == nil {
+			return false
+		}
+		_, ok := id.Projects[projectKey]
+		return ok
+	}
+	a := &adapter{}
+	handler := a.withAuthHolder(h, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": seen(r)})
+	}))
+	call := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/health", nil)
+		r.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := call(); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("before update: code %d body %s", w.Code, w.Body.String())
+	}
+
+	write(`{"tokens":{"` + tok + `":{"tenant":"aldine","projects":["projects/p1"]}}}`)
+	if w := call(); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("after allowlist update: code %d body %s", w.Code, w.Body.String())
+	}
+
+	write(`{not json`)
+	if w := call(); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("invalid registry must fail closed: got %d", w.Code)
+	}
+
+	write(`{"tokens":{"` + tok + `":{"tenant":"aldine","projects":["projects/p1"]}}}`)
+	if w := call(); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
+		t.Fatalf("after restoring a valid registry: code %d body %s", w.Code, w.Body.String())
 	}
 }
 
