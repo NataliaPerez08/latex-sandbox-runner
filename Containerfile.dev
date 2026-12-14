@@ -1,0 +1,23 @@
+# Development build of the sandbox image. Same image as Containerfile, with two
+# build-time-only accommodations for unprivileged Proxmox LXC containers (CT):
+#
+# 1. APT::Sandbox::User "root": apt drops privileges to _apt, which needs setgroups()
+#    for group 65534 (nogroup). The nested user namespace of an unprivileged LXC maps
+#    only 0-65535 and cannot map that GID, so apt fails inside `podman build`.
+# 2. podman build --network=host: pasta needs /dev/net/tun, which the LXC lacks.
+#
+# Build (rootless, as the runner user):
+#   podman build --network=host -t localhost/latex-sandbox-runner:dev -f Containerfile.dev .
+#
+# These exceptions only affect image construction. The job containers started by the
+# runner keep the isolation defined in compile.sh and the API; do not copy them there.
+FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+RUN printf 'APT::Sandbox::User "root";\n' > /etc/apt/apt.conf.d/99-dev-nosandbox
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    latexmk texlive-latex-base texlive-latex-recommended texlive-latex-extra \
+    texlive-fonts-recommended texlive-bibtex-extra biber \
+    texlive-lang-spanish lmodern ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY compile.sh /usr/local/bin/compile-job
+RUN chmod 0555 /usr/local/bin/compile-job
+ENTRYPOINT ["/usr/local/bin/compile-job"]
