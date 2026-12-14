@@ -14,7 +14,7 @@ import (
 func testConfig(t *testing.T, tenant, project string) *authConfig {
 	t.Helper()
 	cfg, err := newAuthConfig(map[string]tokenIdentity{
-		"0123456789abcdef": {Tenant: tenant, Projects: []string{project}},
+		"0123456789abcdef0123456789abcdef": {Tenant: tenant, Projects: []string{project}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -36,9 +36,9 @@ func TestWithAuthFailClosed(t *testing.T) {
 	}{
 		{"missing", "", http.StatusUnauthorized},
 		{"empty bearer", "Bearer ", http.StatusUnauthorized},
-		{"wrong token", "Bearer ffffffffffffffff", http.StatusUnauthorized},
-		{"basic scheme", "Basic 0123456789abcdef", http.StatusUnauthorized},
-		{"valid", "Bearer 0123456789abcdef", http.StatusOK},
+		{"wrong token", "Bearer ffffffffffffffffffffffffffffffff", http.StatusUnauthorized},
+		{"basic scheme", "Basic 0123456789abcdef0123456789abcdef", http.StatusUnauthorized},
+		{"valid", "Bearer 0123456789abcdef0123456789abcdef", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "/health", nil)
@@ -51,6 +51,22 @@ func TestWithAuthFailClosed(t *testing.T) {
 				t.Fatalf("got %d, want %d", w.Code, tc.want)
 			}
 		})
+	}
+}
+
+func TestWithAuthRejectsDuplicateAuthorization(t *testing.T) {
+	a := &adapter{}
+	cfg := testConfig(t, "aldine", "")
+	handler := a.withAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	}))
+	r := httptest.NewRequest("GET", "/health", nil)
+	r.Header.Add("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	r.Header.Add("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("duplicate Authorization must be rejected, got %d", w.Code)
 	}
 }
 
@@ -79,18 +95,24 @@ func TestLoadAuthConfigFailClosed(t *testing.T) {
 	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"short": map[string]any{"tenant": "t"}}}), root); err == nil {
 		t.Fatal("short token must be rejected")
 	}
-	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef": map[string]any{"tenant": "t", "projects": []string{"../escape"}}}}), root); err == nil {
+	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef0123456789abcdef": map[string]any{"tenant": "t", "projects": []string{"../escape"}}}}), root); err == nil {
 		t.Fatal("project escaping DATA_DIR must be rejected")
 	}
-	cfg, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef": map[string]any{"tenant": "t", "projects": []string{"proj"}}}}), root)
+	cfg, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef0123456789abcdef": map[string]any{"tenant": "t", "projects": []string{"proj"}}}}), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.resolve("0123456789abcdef"); got == nil || got.Tenant != "t" {
+	if got := cfg.resolve("0123456789abcdef0123456789abcdef"); got == nil || got.Tenant != "t" {
 		t.Fatalf("valid token not resolved: %+v", got)
 	}
-	if cfg.resolve("ffffffffffffffff") != nil {
+	if cfg.resolve("ffffffffffffffffffffffffffffffff") != nil {
 		t.Fatal("unknown token must not resolve")
+	}
+	if !cfg.contains("0123456789abcdef0123456789abcdef") {
+		t.Fatal("configured token must be detected for worker-token separation")
+	}
+	if cfg.contains("ffffffffffffffffffffffffffffffff") {
+		t.Fatal("unknown token must not be detected")
 	}
 }
 

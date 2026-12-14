@@ -61,8 +61,8 @@ func loadAuthConfig(path, dataRoot string) (*authConfig, error) {
 		return nil, err
 	}
 	for token, id := range cfg.Tokens {
-		if len(token) < 16 {
-			return nil, fmt.Errorf("token for tenant %q is shorter than 16 bytes", id.Tenant)
+		if len(token) < 32 {
+			return nil, fmt.Errorf("token for tenant %q is shorter than 32 bytes", id.Tenant)
 		}
 		if id.Tenant == "" {
 			return nil, errors.New("token without tenant")
@@ -110,6 +110,12 @@ func (c *authConfig) resolve(token string) *requestIdentity {
 	return found
 }
 
+// contains reports whether a raw token is present in the registry. It is used
+// at startup to reject reuse of the Worker credential as an inbound token.
+func (c *authConfig) contains(token string) bool {
+	return c.resolve(token) != nil
+}
+
 type identityKey struct{}
 
 func identityFrom(r *http.Request) *requestIdentity {
@@ -119,7 +125,14 @@ func identityFrom(r *http.Request) *requestIdentity {
 
 func (a *adapter) withAuth(cfg *authConfig, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		// Exactly one Authorization value is accepted. Duplicate headers are
+		// rejected instead of letting intermediaries pick one.
+		values := r.Header.Values("Authorization")
+		if len(values) != 1 {
+			unauthorized(w)
+			return
+		}
+		got, ok := strings.CutPrefix(values[0], "Bearer ")
 		if !ok || got == "" {
 			unauthorized(w)
 			return

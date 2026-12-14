@@ -81,9 +81,13 @@ func main() {
 	if err != nil {
 		log.Fatalf("inbound authentication configuration: %v", err)
 	}
+	workerToken := strings.TrimSpace(string(token))
+	if auth.contains(workerToken) {
+		log.Fatal("inbound and worker tokens must differ")
+	}
 	a := &adapter{
 		apiURL: strings.TrimRight(*apiURL, "/"),
-		token:  strings.TrimSpace(string(token)),
+		token:  workerToken,
 		image:  *image,
 		data:   root,
 		jobs:   map[string]string{},
