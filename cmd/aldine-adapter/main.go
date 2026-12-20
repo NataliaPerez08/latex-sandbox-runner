@@ -49,8 +49,9 @@ type adapter struct {
 	image  string
 	data   string
 
-	mu   sync.Mutex
-	jobs map[string]string // projectDir -> running job ID
+	mu    sync.Mutex
+	jobs  map[string]string        // projectDir -> running job ID
+	slots map[string]chan struct{} // tenant -> compile semaphore
 }
 
 func main() {
@@ -194,6 +195,13 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+
+	release, ok := a.acquireCompileSlot(identityFrom(r))
+	if !ok {
+		quotaExceeded(w)
+		return
+	}
+	defer release()
 
 	start := time.Now()
 	tmp, err := os.MkdirTemp("", "aldine-compile-")

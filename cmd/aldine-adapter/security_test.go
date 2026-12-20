@@ -121,6 +121,28 @@ func TestAuthHolderReloadsWhenFileChanges(t *testing.T) {
 	}
 }
 
+func TestCompileSlotEnforcesTenantQuota(t *testing.T) {
+	a := &adapter{}
+	id := &requestIdentity{Tenant: "t1", MaxActiveJobs: 1}
+	release, ok := a.acquireCompileSlot(id)
+	if !ok {
+		t.Fatal("first slot must be granted")
+	}
+	if _, ok := a.acquireCompileSlot(id); ok {
+		t.Fatal("second slot must be refused")
+	}
+	if _, ok := a.acquireCompileSlot(&requestIdentity{Tenant: "t2", MaxActiveJobs: 1}); !ok {
+		t.Fatal("a different tenant must have its own slot")
+	}
+	release()
+	if _, ok := a.acquireCompileSlot(id); !ok {
+		t.Fatal("slot must be reusable after release")
+	}
+	if _, ok := a.acquireCompileSlot(&requestIdentity{Tenant: "unlimited"}); !ok {
+		t.Fatal("zero limit means unlimited")
+	}
+}
+
 func TestWithAuthRejectsDuplicateAuthorization(t *testing.T) {
 	a := &adapter{}
 	cfg := testConfig(t, "aldine", "")

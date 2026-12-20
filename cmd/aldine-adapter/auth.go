@@ -26,13 +26,15 @@ import (
 )
 
 type tokenIdentity struct {
-	Tenant   string   `json:"tenant"`
-	Projects []string `json:"projects"`
+	Tenant        string   `json:"tenant"`
+	Projects      []string `json:"projects"`
+	MaxActiveJobs int      `json:"maxActiveJobs,omitempty"`
 }
 
 type requestIdentity struct {
-	Tenant   string
-	Projects map[string]struct{}
+	Tenant        string
+	Projects      map[string]struct{}
+	MaxActiveJobs int
 }
 
 type authConfig struct {
@@ -95,7 +97,7 @@ func newAuthConfig(tokens map[string]tokenIdentity) (*authConfig, error) {
 		for _, p := range id.Projects {
 			ps[p] = struct{}{}
 		}
-		cfg.digests[sha256.Sum256([]byte(token))] = &requestIdentity{Tenant: id.Tenant, Projects: ps}
+		cfg.digests[sha256.Sum256([]byte(token))] = &requestIdentity{Tenant: id.Tenant, Projects: ps, MaxActiveJobs: id.MaxActiveJobs}
 	}
 	return cfg, nil
 }
