@@ -28,6 +28,7 @@ Nota: el paquete ghcr.io es privado por defecto; hacerlo público requiere un ca
 - [x] Documentar backup y restauración (RUNBOOK.md: worker sin estado, solo token-file y env files; datos de usuarios en sus stacks)
 - [x] Probar recuperación ante fallos (MT-19: kill -9 con job en curso → huérfano → restart → job failed + contenedor recolectado + submit nuevo OK)
 - [x] Crear runbooks operativos (RUNBOOK.md: despliegue, operación, recuperación, rotación, upgrade, incidentes)
+- [ ] Validar R3: `NoNewPrivileges=yes` sin rangos subuid (mapeo de un solo UID) en VM 140 y Worker, con `deploy/systemd/verify-r3.sh` (R3_DECISION.md)
 
 ## v1.4 — Private Beta
 - [ ] Desplegar Aldine con el Runner
