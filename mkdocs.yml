@@ -1,0 +1,74 @@
+site_name: LaTeX Sandbox Runner
+site_description: >-
+  Documentación del motor de compilación LaTeX aislado por trabajo,
+  con Compile API y adaptadores para Aldine y Overleaf CE.
+site_author: Texentia
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  language: es
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Cambiar a tema oscuro
+    - scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Cambiar a tema claro
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.expand
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+
+plugins:
+  - search:
+      lang: es
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+
+nav:
+  - Inicio: index.md
+  - Guía:
+      - Inicio rápido: guia/inicio-rapido.md
+      - Arquitectura: guia/arquitectura.md
+      - CLI y comandos: guia/cli.md
+  - API:
+      - Compile API: api/compile-api.md
+      - Referencia Go (generada): api/referencia-go.md
+  - Integraciones:
+      - Adaptador Aldine: integraciones/aldine.md
+      - Adaptador Overleaf CE: integraciones/overleaf.md
+  - Operación:
+      - Operación y despliegue: operacion/operacion.md
+      - Seguridad: operacion/seguridad.md
+  - Proyecto:
+      - Roadmap: proyecto/roadmap.md
+      - Pruebas: proyecto/pruebas.md

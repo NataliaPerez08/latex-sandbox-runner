@@ -1,0 +1,3 @@
+# Dependencias del sitio de documentación (MkDocs Material).
+# Instalar: python3 -m pip install -r requirements-docs.txt
+mkdocs-material>=9.5,<10
