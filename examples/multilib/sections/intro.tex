@@ -1,0 +1,20 @@
+\section{Introducción}
+
+Este documento compila en el sandbox con una imagen \emph{full} de TeX Live.
+Marcador funcional: \marker{}. Se usan varias librerías en un solo proyecto:
+\tool{amsmath}, \tool{pgfplots}, \tool{tikz}, \tool{siunitx}, \tool{biblatex}
+(con \tool{biber}), \tool{babel-spanish}, \tool{hyperref} y \tool{listings}.
+
+\begin{equation}
+    E = mc^{2}, \qquad \int_{0}^{1} x^{2}\,\mathrm{d}x = \frac{1}{3}.
+\end{equation}
+
+\begin{resultado}
+    La compilación multifase resuelve ecuaciones, tablas y referencias.
+\end{resultado}
+
+\begin{itemize}[leftmargin=*]
+    \item Fuentes en subdirectorios (\texttt{config/}, \texttt{sections/}).
+    \item BibTeX/Biber con \texttt{refs.bib}.
+    \item Sin \texttt{shell-escape}.
+\end{itemize}

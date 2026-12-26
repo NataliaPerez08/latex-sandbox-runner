@@ -1,0 +1,4 @@
+# Los scripts de shell se ejecutan dentro de contenedores Linux: un BOM o CRLF
+# rompe el shebang (#!/bin/sh\r). Forzar LF también en el checkout de Windows.
+*.sh text eol=lf
+Containerfile text eol=lf

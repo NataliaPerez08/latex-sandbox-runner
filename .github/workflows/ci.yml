@@ -18,8 +18,73 @@ jobs:
         with:
           go-version: "1.23"
       - run: go vet ./...
-      - run: go test ./...
+      - run: go test -race ./...
       - run: go build .
+
+  functional:
+    name: Pruebas funcionales (TeX Live full)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      LAB: ${{ runner.temp }}/lsr-functional
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - name: Instalar dependencias del sandbox
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman uidmap poppler-utils
+      - name: Habilitar Podman rootless con cgroups v2
+        run: |
+          uid="$(id -u)"
+          # Rango propio por uid: evita solapar con el de root (100000-165535).
+          start=$((uid * 65536 + 100000))
+          grep -q "^${USER}:" /etc/subuid || echo "${USER}:${start}:65536" | sudo tee -a /etc/subuid
+          grep -q "^${USER}:" /etc/subgid || echo "${USER}:${start}:65536" | sudo tee -a /etc/subgid
+          sudo mkdir -p /etc/systemd/system/user@.service.d
+          printf '[Service]\nDelegate=cpu cpuset io memory pids\n' |
+            sudo tee /etc/systemd/system/user@.service.d/delegate.conf
+          sudo systemctl daemon-reload
+          sudo loginctl enable-linger "$uid"
+          for _ in $(seq 1 30); do
+            [ -S "/run/user/$uid/systemd/private" ] && break
+            sleep 1
+          done
+          echo "XDG_RUNTIME_DIR=/run/user/$uid" >> "$GITHUB_ENV"
+      - name: Verificar rootless y cgroups v2
+        run: |
+          podman info --format json > "$RUNNER_TEMP/podman-info.json"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["host"]["security"]["rootless"]; c=d["host"]["cgroupVersion"]; print(f"rootless={r} cgroups={c}"); sys.exit(0 if r and c=="v2" else 1)' "$RUNNER_TEMP/podman-info.json"
+      - name: Suite funcional
+        run: bash scripts/functional-latex-tests.sh
+      - name: Regresiones Compile API
+        run: |
+          TOK=$(openssl rand -hex 24)
+          ADMIN=$(openssl rand -hex 24)
+          printf '%s dev\n%s dev admin\n' "$TOK" "$ADMIN" > "$LAB/tokens"
+          chmod 600 "$LAB/tokens"
+          go build -buildvcs=false -o "$LAB/latex-api" ./cmd/latex-api
+          "$LAB/latex-api" -addr 127.0.0.1:8080 -token-file "$LAB/tokens" \
+            -jobs "$LAB/api-jobs" -image localhost/latex-sandbox-runner:dev \
+            > "$LAB/api.log" 2>&1 &
+          PID=$!
+          trap 'kill "$PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8080/healthz >/dev/null; then break; fi
+            sleep 1
+          done
+          TOK_FILE="$LAB/tokens" API=http://127.0.0.1:8080 bash scripts/functional-compile-api.sh
+      - name: Adjuntar evidencia
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: functional-evidence
+          path: ${{ runner.temp }}/lsr-functional/**
+          if-no-files-found: warn
+          retention-days: 7
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

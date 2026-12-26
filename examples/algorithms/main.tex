@@ -1,0 +1,22 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+
+\begin{document}
+
+ALGORITHM-SANDBOX-MARKER
+
+\begin{algorithm}[htbp]
+    \caption{Descenso de gradiente sintético}
+    \begin{algorithmic}[1]
+        \State $\theta \gets \theta_0$
+        \For{$i = 1$ to $3$}
+            \State $\theta \gets \theta - \eta \nabla L(\theta)$
+        \EndFor
+        \State \Return $\theta$
+    \end{algorithmic}
+\end{algorithm}
+
+\end{document}

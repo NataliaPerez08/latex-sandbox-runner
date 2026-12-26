@@ -1,0 +1,41 @@
+\section{Tablas, gráficos y código}
+
+\begin{table}[htbp]
+    \centering
+    \caption{Mediciones sintéticas (columnas \tool{siunitx}).}
+    \begin{tabular}{l S S}
+        \toprule
+        Serie & {Valor} & {Error} \\
+        \midrule
+        A & 1.234 & 0.05 \\
+        B & 12.5  & 0.10 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[node distance=1.4cm]
+        \node[draw, circle] (a) {TeX};
+        \node[draw, rectangle, right=of a] (b) {PDF};
+        \draw[-{Stealth}] (a) -- (b) node[midway, above] {latexmk};
+    \end{tikzpicture}
+    \caption{Flujo de compilación (\tool{tikz}).}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}
+        \begin{axis}[width=0.75\textwidth, height=5cm, xlabel={$x$}, ylabel={$x^2$}]
+            \addplot[domain=0:4, samples=20, thick, blue] {x^2};
+        \end{axis}
+    \end{tikzpicture}
+    \caption{Gráfico generado con \tool{pgfplots}.}
+\end{figure}
+
+\begin{lstlisting}[language=Python, caption={Código de ejemplo con \tool{listings}}]
+for i in range(3):
+    print("sandbox", i)
+\end{lstlisting}
+
+La referencia bibliográfica se resuelve con Biber~\cite{perez2026}.

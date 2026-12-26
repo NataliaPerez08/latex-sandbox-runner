@@ -1,0 +1,29 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla]{babel}
+\usepackage{csquotes}
+\usepackage{booktabs}
+
+\begin{document}
+
+\section{Codificación y español}
+
+SPANISH-SANDBOX-MARKER: ñ á é í ó ú ü ¿? ¡!
+
+Texto con caracteres UTF-8 y guillemets \enquote{cita de prueba}.
+La tabla~\ref{tab:ejemplo} también usa babel.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{cc}
+        \toprule
+        A & B \\
+        \midrule
+        1 & 2 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Datos de ejemplo}\label{tab:ejemplo}
+\end{table}
+
+\end{document}

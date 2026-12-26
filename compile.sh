@@ -9,8 +9,15 @@ cp -R /input/. /work/project/
 # fdb_latexmk checksums invalidate it when sources changed. The moved files
 # are touched: cp gives sources fresh mtimes, and a target older than its
 # sources forces a rerun even when checksums prove it current.
+# Only a fixed allowlist of auxiliaries is reused. In particular .bcf and
+# .run.xml are NOT taken from the client: they steer biber/biblatex and are
+# regenerated from the sources (SBXR-04/R4).
 for f in /work/project/output.*; do
-    if [ -f "$f" ] && [ ! -L "$f" ]; then mv "$f" /work/out/ && touch "/work/out/$(basename "$f")"; fi
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    case "$(basename "$f")" in
+        output.aux|output.fls|output.fdb_latexmk|output.toc|output.lof|output.lot|output.out|output.bbl)
+            mv "$f" /work/out/ && touch "/work/out/$(basename "$f")" ;;
+    esac
 done
 cd /work/project
 status=0

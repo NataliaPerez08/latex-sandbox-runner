@@ -60,7 +60,7 @@ func (e *PodmanExecutor) Execute(ctx context.Context, job *Job, inputDir string)
 	if rootFile == "" {
 		rootFile = "main.tex"
 	}
-	args := []string{"run", "--rm", "--name", name, "--pull=never", "--network=none", "--http-proxy=false", "--read-only", "--read-only-tmpfs=false", "--userns=keep-id", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--cap-drop=ALL", "--security-opt=no-new-privileges", "--cpus=1", "--memory=1g", "--memory-swap=1g", "--pids-limit=128", "--ulimit=nofile=256:256", fmt.Sprintf("--ulimit=fsize=%d:%d", maxOutput, maxOutput), "--tmpfs=/work:rw,nosuid,nodev,noexec,size=512m,mode=1777", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777", "--log-driver=none", "--timeout=120", "--volume", inputDir + ":/input:ro,Z", "--volume", outDir + ":/output:rw,Z", "--env", "ROOT_FILE=" + rootFile, "--env", "RESULT_TAR=/output/result.tar", job.Image}
+	args := []string{"run", "--rm", "--name", name, "--pull=never", "--network=none", "--http-proxy=false", "--read-only", "--read-only-tmpfs=false", "--userns=keep-id", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--cap-drop=ALL", "--security-opt=no-new-privileges", "--cpus=1", "--memory=1g", "--memory-swap=1g", "--pids-limit=128", "--ulimit=nofile=256:256", fmt.Sprintf("--ulimit=fsize=%d:%d", maxOutput, maxOutput), "--tmpfs=/work:rw,nosuid,nodev,noexec,size=512m,mode=1777", "--tmpfs=/tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777", "--log-driver=none", "--timeout=300", "--volume", inputDir + ":/input:ro,Z", "--volume", outDir + ":/output:rw,Z", "--env", "ROOT_FILE=" + rootFile, "--env", "RESULT_TAR=/output/result.tar", job.Image}
 	cmd := exec.CommandContext(ctx, "podman", args...)
 	cmd.WaitDelay = 5 * time.Second
 	stderr := &bounded{max: maxStderr, cancel: cancel}

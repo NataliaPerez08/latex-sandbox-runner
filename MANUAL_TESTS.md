@@ -356,3 +356,49 @@ Hallazgos de la prueba de carga (fixeados en esta sesión): (1) la cuota por ten
 | MT-19 Recuperación kill -9 | PASS | (2026-11-29, lab Ubuntu 24.04 + podman 4.9.3 rootless, API real con contenedor real): job `running` → `kill -9` del API → contenedor `latex-job-*` queda huérfano y visible (`podman ps -a`) → restart del API → `recovered job: failed (interrupted by server restart)` + `removed orphan container` → sin huérfanos, job terminal `failed`, submit nuevo `succeeded` (cuota sin slots filtrados, ver `TestQuotaAfterRestart`). |
 
 Criterio de salida v1.0: decisión go/no-go explícita en `SECURITY.md` (GO condicionado a beta privada; NO-GO para SaaS público).
+
+## MT-20 — Imagen TeX Live full y pruebas funcionales multilibrería (2026-12-20)
+
+Entorno: WSL2 Debian, Podman 5.4.2 rootless (cgroups v2, usuario `natalia`), Go 1.24.4, poppler 25.03.0 (`pdfinfo`/`pdftotext`). Imagen construida desde el checkout de Windows con `scripts/functional-latex-tests.sh`; base `debian:bookworm-slim@sha256:e67eeead…` fijada por digest. `Containerfile` pasa de la selección reducida a `texlive-full` + `latexmk` + `ca-certificates`: 521 paquetes nuevos, 3897 MB descargados, 7283 MB instalados, ID `d943f2ef901c…`, tamaño 4 515 504 304 bytes. Tag `localhost/latex-sandbox-runner:dev` y `:full`. `go vet ./...`, `go test ./...` (5 paquetes) y `go build -buildvcs=false` OK.
+
+| Paso | Estado | Evidencia |
+|---|---|---|
+| MT-20a Imagen full | PASS | `kpsewhich`: `pgfplots.sty`, `newtxtext.sty`, `beamer.cls`, `biblatex.sty`, `siunitx.sty` presentes en `/usr/share/texlive/texmf-dist/...`; `biber version: 2.18`. El conjunto reducido anterior no tenía TikZ/pgfplots, fuentes extra ni Biber. |
+| MT-20b Hello (regresión) | PASS | exit 0; PDF 1 página con `Hello from LaTeX Sandbox Runner.`; `output.log`, `compile.log` y `output.synctex.gz` (`gzip -t`) válidos. Evidencia `/tmp/lsr-functional.PKmMuehx/evidence/hello.txt` (re-ejecución final; mismo resultado en las corridas anteriores). |
+| MT-20c Multilibrería | PASS | `examples/multilib`: exit 0, PDF 2 páginas, marcador `MULTILIB-SANDBOX-MARKER`, referencia resuelta con Biber (`Compilación aislada con TeX Live completo`), SynTeX gzip válido. Cubre `amsmath`, `amsthm`, `booktabs`, `siunitx`, `graphicx`, `enumitem`, `listings`, `hyperref`, `babel-spanish`, `biblatex`+Biber, `tikz` y `pgfplots`, con fuentes en `config/` y `sections/`. |
+| MT-20d Beamer | PASS | `examples/beamer`: exit 0, PDF 2 páginas, marcador `BEAMER-SANDBOX-MARKER`; clase `beamer` del conjunto completo. |
+| MT-20e Fuentes extra | PASS | `examples/fonts`: exit 0, PDF 1 página, marcador `FONTS-EXTRA-SANDBOX-MARKER`; `newtxtext`/`newtxmath` de `texlive-fonts-extra`. |
+| MT-20f Negativa | PASS | Documento con `\ComandoInexistenteDePrueba`: exit 1, `compile.log` y `output.log` con `Undefined control sequence`, sin PDF válido tratado como éxito. |
+| MT-20g Limpieza | PASS | `podman ps -a --filter name=latex-job-` vacío tras las 4 compilaciones y el caso negativo. |
+
+Hallazgos corregidos durante la ejecución: (1) `compile.sh` tenía CRLF en el checkout de Windows → el shebang `#!/bin/sh\r` hacía fallar el entrypoint del contenedor (`exec container process ... No such file or directory`) y el runner no encontraba `result.tar`; se normalizó a LF y se añadió `.gitattributes` (`*.sh text eol=lf`) para evitar la recurrencia. (2) `babel-spanish` activa `>` como carácter especial, lo que rompe la sintaxis de flechas de TikZ (`->`, `>=Stealth` → `Missing \endcsname inserted`); los ejemplos usan la flecha con nombre `-{Stealth}` de `arrows.meta`.
+
+Integración en CI: el job `functional` de `.github/workflows/ci.yml` (depende de `test`) instala Podman/uidmap/poppler, calcula un rango subuid/subgid propio por uid, delega `cpu cpuset io memory pids` al manager de usuario, espera el socket de systemd y falla si `podman info` no reporta `rootless=true` y cgroups v2. Después ejecuta el mismo script con `LAB=$RUNNER_TEMP/lsr-functional` y sube esa carpeta como artefacto `functional-evidence` también cuando falla. El YAML fue validado con `yaml.safe_load` y el suite se re-ejecutó localmente con `LAB` fijo (`/tmp/lsr-ci-local`): 4 positivos + 1 negativo PASS, sin contenedores residuales. La ejecución en el runner hospedado de GitHub no pudo reproducirse en este entorno; el preflight de aislamiento evita declarar PASS si el runner no ofrece cgroups v2 delegados.
+
+Criterio de salida MT-20 cumplido: imagen full reproducible por digest, librerías verificadas dentro del contenedor y cinco compilaciones funcionales reales (4 positivos + 1 negativo) con artefactos validados. `compile.sh` sigue cableando solo pdfLaTeX: XeLaTeX/LuaLaTeX están presentes en la imagen pero no expuestos en el contrato.
+
+## MT-23 — SyncTeX inverso con coordenadas decimales (HAR de producción, 2026-12-26)
+
+HAR `latexbeta.nataliaperez.online.har` (vía Cloudflare Access): 4 entradas, sin HTTP ≥400, pero dos `POST /api/projects/4r2opv3rss/synctex` devolvían **HTTP 200** con `{"error":"invalid JSON body","ok":false}`. El payload era JSON válido con `x:393.7185…`, `y:498.0148…`: `cmd/aldine-adapter/main.go` declaraba `X`/`Y` como `int`, así que `json.Decode` rechazaba los decimales.
+
+Correcciones encadenadas y verificadas:
+1. `synctexBody.X/Y` → `float64` y `synctexInverseArg` con `%.3f`; regresión `TestSynctexInverseFloatCoords` en `cmd/aldine-adapter/synctex_test.go`.
+2. El adaptador corría como `aldine` (uid 999 sin `newuidmap` usable) y su store rootless no tenía la imagen full → `exit status 125` (pull a `localhost:443`). Unidad cambiada a `User=latex`, `Group=aldine`, `UMask=0002`; `usermod -aG aldine latex`.
+3. `handleSynctex` copia solo `main.pdf` + `main.synctex.gz` a un directorio temporal `0755` antes de montarlo (los `.aldine-out` son `0660`/`2770 aldine:aldine`, no legibles directamente por el contenedor rootless de `latex` → `error 13`).
+4. Escritura de artefactos en `/compile` con `0o770`/`0o660` para que ambos usuarios publiquen sin `permission denied`.
+
+Verificación: payload exacto del HAR con `compileId` vigente → `{"ok":true,"records":[{"input":"main.tex","line":604}]}`; con `compileId` antiguo → 409 `stale` esperado (ya no `invalid JSON body`). Suite de app completa PASS añadiendo SynTeX inverso de coordenadas decimales a los 3 proyectos.
+
+## MT-22 — Shutdown automatizado y regresiones del Compile API (2026-12-24/25)
+
+- **Shutdown en el suite de app**: `texentia-editor-aldine/scripts/hold-open.cjs` mantiene abierta la página del editor con la cookie de pruebas; `functional-app-tests.sh` reinicia `texentia-aldine.service` y exige `SIGTERM`/`flushing`/`flushed N project/branch(es); exiting`, sin `Failed with result 'timeout'` y en menos de 15 s. Resultado: **1 s**, limpio (evidencia `/tmp/app-shutdown.qvNAWdSl`). El suite además dispara compile si no hay resultado vigente en memoria (el reinicio lo borra). Opción `--no-shutdown` para omitirlo.
+- **Regresiones del Compile API**: `scripts/functional-compile-api.sh` contra CT 103 (`/tmp/lsr-api-contract.BWCiEuUE`): healthz 200; POST sin token/inválido 401; job `succeeded` con 4 artefactos, `%PDF-`, SyncTeX gzip y cabeceras `attachment`/`octet-stream`/`nosniff`; `main.tex`, `../main.tex` y `..%2Fmain.tex` rechazados; `Idempotency-Key` devuelve el mismo id; error TeX → `failed` con log y sin PDF; `\loop\iftrue\repeat` en `running` → `DELETE` → `cancelled`; `/metrics` rechaza token no-admin y expone `jobs_total`/`queue_depth` al admin; sin contenedores residuales.
+- **CI**: job `functional` ampliado con paso `Regresiones Compile API` (levanta `latex-api` efímero con tokens generados y `trap` de limpieza). YAML validado; `PODMAN_USER` hace el script portable entre CT 103 (rootless de `latex`) y GitHub runner. Suite de app completa: PASS en 5 fases.
+
+## MT-21 — Suite funcional ampliada (2026-12-21)
+
+`scripts/functional-latex-tests.sh` pasa las 6 fases: build full (capa apt en caché), `kpsewhich` de 7 paquetes + Biber 2.18, seis compilaciones (`hello`, `multilib`, `beamer`, `fonts`, `algorithms`, `spanish`), documento de 60 secciones (9 páginas, TOC y refs), concurrencia A/B con marcadores sin contaminar, allowlist de artefactos y permisos, cinco entradas inválidas (sin `main.tex`, symlink, 513 entradas, destino existente, error TeX) y limpieza sin contenedores. Evidencia `/tmp/lsr-functional.8aXXBroi`. Hallazgos corregidos al escribir los casos: `examples/spanish` necesitaba `booktabs` para `\toprule`, y el documento largo no puede usar el mismo directorio de entrada y salida.
+
+Suite de app en CT 103 (`texentia-editor-aldine/scripts/functional-app-tests.sh`): `check-allowlist` 30/30, cuatro servicios activos, `compile ok=True` y PDF `%PDF-` válido en `ree6deozzb` (186 KB), `zaq1zxacdk` (156 KB) y `4r2opv3rss` (203 KB); consola del navegador sin errores en los tres; sin contenedores residuales. El capturador `scripts/error-capture.cjs` ignora `net::ERR_ABORTED` del PDF, que es ruido del iframe.
+
+**Despliegue de la imagen full en CT 103 (2026-12-21)**: la imagen del VM era la antigua (`ee0d082a…`, 787 MB) y fallaba con `File 'algorithm.sty' not found` en 2 jobs. Se construyó `texlive-full` dentro del CT (root, `--network=host`, porque pasta no tiene `/dev/net/tun` en LXC; el build rootless falla con `setgroups`), se exportó/importó al store rootless y se etiquetó `:dev`/`:full` (`10d481e0…`, 4,52 GB). El disco del CT se amplió de 16 G a 40 G y se podaron las capas fallidas. Verificado con `kpsewhich` y un trabajo real vía API con `\usepackage{algorithm}`: `succeeded`, PDF `%PDF-1.5` de 44 KB. La imagen full tarda ~1m55s en este VM (1 CPU/2 GB) por el montaje de capas; el timeout del runtime se subió de 120 s a 300 s y el plazo del cliente de 135 s a 315 s (`internal/runner/podman.go`, `internal/runner/runner.go`), con `go vet`, `go test ./...` y build OK. Binarios desplegados con `replace-binaries.sh` (sin `Text file busy`).

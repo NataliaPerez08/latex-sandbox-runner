@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// deadline bounds one execution, past the runtime's own 120s timeout. Cleanup
-// after the run has its own 15s budget (see PodmanExecutor.Execute), so the
-// worst-case wall time exceeds this value; the comment used to imply otherwise.
-const deadline = 135 * time.Second
+// deadline bounds one execution, past the runtime's own 300s timeout. The
+// full TeX Live image can spend ~2 min unpacking layers on the dev VM, so the
+// old 120s/135s pair timed out valid compiles. Cleanup has its own 15s budget
+// (see PodmanExecutor.Execute), so worst-case wall time exceeds this value.
+const deadline = 315 * time.Second
 
 // Executor runs one prepared job and returns the raw artifact archive.
 // A non-nil error wrapping ErrCompileFailed may still carry a valid archive.

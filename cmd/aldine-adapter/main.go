@@ -230,7 +230,9 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 
 	// Publish artifacts into the project tree where the app server reads them.
 	outAbs := filepath.Join(absDir, filepath.FromSlash(rootDir), outSubdir)
-	if err := os.MkdirAll(outAbs, 0o700); err != nil {
+	// 0770 + setgid inheritance (UMask=0002) lets both the Aldine app (aldine)
+	// and this adapter (latex, group aldine) publish artifacts.
+	if err := os.MkdirAll(outAbs, 0o770); err != nil {
 		badRequest(w, err)
 		return
 	}
@@ -240,21 +242,21 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 	syn, _ := a.fetchArtifact(jobID, "output.synctex.gz")
 	var logText string
 	if logB != nil {
-		if err := os.WriteFile(filepath.Join(outAbs, base+".log"), logB, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(outAbs, base+".log"), logB, 0o660); err != nil {
 			badRequest(w, err)
 			return
 		}
 		logText = string(logB)
 	}
 	if syn != nil {
-		if err := os.WriteFile(filepath.Join(outAbs, base+".synctex.gz"), syn, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(outAbs, base+".synctex.gz"), syn, 0o660); err != nil {
 			badRequest(w, err)
 			return
 		}
 	}
 	var pdfRel any
 	if pdf != nil {
-		if err := os.WriteFile(filepath.Join(outAbs, base+".pdf"), pdf, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(outAbs, base+".pdf"), pdf, 0o660); err != nil {
 			badRequest(w, err)
 			return
 		}
@@ -559,22 +561,81 @@ func (a *adapter) handleFormat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "reason": "unavailable"})
 }
 
+// synctexBody mirrors the inverse/forward lookup payload sent by Aldine. X and
+// Y are float64: inverse SyncTeX coordinates are real numbers in PDF points
+// (e.g. 393.7185), not integers.
+type synctexBody struct {
+	ProjectDir string  `json:"projectDir"`
+	RootFile   string  `json:"rootFile"`
+	Direction  string  `json:"direction"`
+	File       string  `json:"file"`
+	Line       int     `json:"line"`
+	Column     int     `json:"column"`
+	Page       int     `json:"page"`
+	X          float64 `json:"x"`
+	Y          float64 `json:"y"`
+}
+
+func synctexInverseArg(page int, x, y float64, pdf string) string {
+	return fmt.Sprintf("%d:%.3f:%.3f:%s", page, x, y, pdf)
+}
+
+// stageSynctex copies only the PDF and SyncTeX data to a private temp dir
+// readable by the container's mapped uid. Aldine's .aldine-out files are
+// 0640 aldine:aldine, which an unprivileged rootless container running as the
+// adapter user cannot read directly.
+func stageSynctex(outDir, base string) (string, error) {
+	tmp, err := os.MkdirTemp("", "aldine-synctex-")
+	if err != nil {
+		return "", err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			os.RemoveAll(tmp)
+		}
+	}()
+	if err := os.Chmod(tmp, 0o755); err != nil {
+		return "", err
+	}
+	for _, name := range []string{base + ".pdf", base + ".synctex.gz", base + ".synctex"} {
+		in, err := os.Open(filepath.Join(outDir, name))
+		if err != nil {
+			continue // .synctex.gz and .synctex are alternatives
+		}
+		out, err := os.OpenFile(filepath.Join(tmp, name), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		if err != nil {
+			in.Close()
+			return "", err
+		}
+		_, err = io.Copy(out, in)
+		in.Close()
+		cerr := out.Close()
+		if err != nil {
+			return "", err
+		}
+		if cerr != nil {
+			return "", cerr
+		}
+	}
+	if _, err := os.Stat(filepath.Join(tmp, base+".pdf")); err != nil {
+		return "", fmt.Errorf("missing PDF for synctex: %w", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, base+".synctex.gz")); err != nil {
+		if _, e2 := os.Stat(filepath.Join(tmp, base+".synctex")); e2 != nil {
+			return "", fmt.Errorf("missing SyncTeX data for %s", base)
+		}
+	}
+	ok = true
+	return tmp, nil
+}
+
 // handleSynctex runs the synctex CLI inside a throwaway sandbox container over
 // the project's .aldine-out (read-only): untrusted synctex.gz is never parsed
 // outside isolation. Paths inside the archive are project-relative (the
 // sandbox compiles from the project root), so no path rewriting is needed.
 func (a *adapter) handleSynctex(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectDir string `json:"projectDir"`
-		RootFile   string `json:"rootFile"`
-		Direction  string `json:"direction"`
-		File       string `json:"file"`
-		Line       int    `json:"line"`
-		Column     int    `json:"column"`
-		Page       int    `json:"page"`
-		X          int    `json:"x"`
-		Y          int    `json:"y"`
-	}
+	var body synctexBody
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body); err != nil {
 		badRequest(w, errors.New("invalid JSON body"))
 		return
@@ -599,6 +660,12 @@ func (a *adapter) handleSynctex(w http.ResponseWriter, r *http.Request) {
 	rootDir := path.Dir(rootFile)
 	base := strings.TrimSuffix(path.Base(rootFile), ".tex")
 	outAbs := filepath.Join(absDir, filepath.FromSlash(rootDir), outSubdir)
+	stage, err := stageSynctex(outAbs, base)
+	if err != nil {
+		badRequest(w, err)
+		return
+	}
+	defer os.RemoveAll(stage)
 	pdf := "/out/" + base + ".pdf"
 	var args []string
 	if body.Direction == "forward" {
@@ -615,13 +682,13 @@ func (a *adapter) handleSynctex(w http.ResponseWriter, r *http.Request) {
 		}
 		args = []string{"view", "-i", fmt.Sprintf("%d:%d:%s", body.Line, body.Column, input), "-o", pdf}
 	} else {
-		args = []string{"edit", "-o", fmt.Sprintf("%d:%d:%d:%s", body.Page, body.X, body.Y, pdf)}
+		args = []string{"edit", "-o", synctexInverseArg(body.Page, body.X, body.Y, pdf)}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), synctexWait)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "podman", append([]string{"run", "--rm", "--network=none",
 		"--entrypoint", "synctex", // the image's entrypoint is the compile script
-		"-v", outAbs + ":/out:ro", a.image}, args...)...)
+		"-v", stage + ":/out:ro", a.image}, args...)...)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
