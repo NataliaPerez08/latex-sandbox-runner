@@ -7,6 +7,11 @@
     release_base: https://github.com/NataliaPerez08/latex-sandbox-runner/releases/download
     runner_user: latex
     state_dir: /var/lib/latex-sandbox-runner
+    # R3 (SBXR-03): Opción B. Sin rangos subuid/subgid, Podman rootless usa un
+    # mapeo de un solo UID y no invoca newuidmap/newgidmap (setuid), por lo que
+    # NoNewPrivileges=yes se mantiene. Si la versión de Podman no lo soporta,
+    # cambiar a runner_single_uid: false (Opción A) y aceptar la excepción.
+    runner_single_uid: true
     services: [latex-api]
     service_flags:
       latex-api: "-addr 127.0.0.1:8080 -jobs {{ state_dir }}/jobs -token-file /etc/latex-sandbox-runner/tokens -image {{ repo }}@{{ image_digest }} -concurrency 2 -queue 64 -rate 60 -quota 4"
@@ -28,12 +33,22 @@
       register: runner_uid
       changed_when: false
 
-    - name: SubUID/SubGID para rootless
+    - name: R3 — sin rangos subuid/subgid para el mapeo de un solo UID (Opción B)
+      ansible.builtin.lineinfile:
+        path: "/etc/{{ item }}"
+        regexp: "^{{ runner_user }}:"
+        state: absent
+        create: true
+      loop: [subuid, subgid]
+      when: runner_single_uid | bool
+
+    - name: R3 — rangos SubUID/SubGID para rootless con newuidmap (Opción A)
       ansible.builtin.lineinfile:
         path: "/etc/{{ item }}"
         line: "{{ runner_user }}:100000:65536"
         create: true
       loop: [subuid, subgid]
+      when: not (runner_single_uid | bool)
 
     - name: Sesión persistente del usuario (rootless tras reboot)
       ansible.builtin.command: loginctl enable-linger {{ runner_user }}
@@ -102,3 +117,11 @@
         state: started
         daemon_reload: true
       loop: "{{ services }}"
+
+    - name: R3 — rechazar deriva de NoNewPrivileges en la unidad desplegada
+      ansible.builtin.command: systemctl show latex-sandbox-runner@{{ item }} -p NoNewPrivileges --value
+      register: nnp
+      changed_when: false
+      failed_when: (nnp.stdout | trim) != "yes"
+      loop: "{{ services }}"
+

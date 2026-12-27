@@ -7,6 +7,7 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,6 +109,8 @@ func NewServer(base context.Context, cfg Config) *Server {
 	mux.HandleFunc("GET /v1/jobs/{id}/artifacts/{name}", s.handleArtifact)
 	mux.HandleFunc("GET /metrics", s.handleMetrics)
 	mux.HandleFunc("GET /healthz", s.handleHealth)
+	mux.HandleFunc("GET /openapi.yaml", s.handleOpenAPI)
+	mux.HandleFunc("GET /docs", s.handleDocs)
 	s.mux = mux
 	for i := 0; i < cfg.Concurrency; i++ {
 		go s.worker()
@@ -575,6 +578,52 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// openapiSpec is the API contract embedded in the binary: the served document
+// and the source of truth reviewed with the handlers.
+//
+//go:embed openapi.yaml
+var openapiSpec []byte
+
+// handleOpenAPI serves the embedded OpenAPI description. It is public, like
+// /healthz: it exposes only the API contract, never tenant data.
+func (s *Server) handleOpenAPI(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/yaml")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write(openapiSpec)
+}
+
+// swaggerUIHTML renders the contract with Swagger UI. Assets come from a
+// version-pinned CDN build, so the page needs Internet in the browser;
+// /openapi.yaml stays available offline for tooling (codegen, linters).
+const swaggerUIHTML = `<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compile API — Swagger UI</title>
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui.css">
+</head>
+<body>
+  <div id="swagger-ui"></div>
+  <script src="https://unpkg.com/swagger-ui-dist@5.36.0/swagger-ui-bundle.js" crossorigin></script>
+  <script>
+    window.ui = SwaggerUIBundle({
+      url: "/openapi.yaml",
+      dom_id: "#swagger-ui",
+      deepLinking: true,
+      tryItOutEnabled: true
+    });
+  </script>
+</body>
+</html>
+`
+
+func (s *Server) handleDocs(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Write([]byte(swaggerUIHTML))
 }
 
 func (s *Server) worker() {

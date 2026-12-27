@@ -144,6 +144,31 @@ func TestRunnerSuccess(t *testing.T) {
 	}
 }
 
+// Storage exhaustion during staging (e.g. XFS prjquota on WorkDir) must end
+// the job as failed with a terminal timestamp so retention can reclaim it.
+func TestRunnerPrepareFailureIsTerminal(t *testing.T) {
+	j := newTestJob(t, inputWithMain(t))
+	m := &mockExecutor{archive: tarWith(map[string]string{"compile.log": "log", "output.pdf": "%PDF-1.5\n"})}
+	r := &Runner{
+		Executor:  m,
+		Jobs:      &MemoryJobStore{},
+		Artifacts: &FSArtifactStore{},
+		WorkDir:   filepath.Join(t.TempDir(), "missing"),
+	}
+	if err := r.Run(context.Background(), j); err == nil {
+		t.Fatal("expected staging error")
+	}
+	if j.State != StateFailed {
+		t.Fatal("state:", j.State)
+	}
+	if j.Ended.IsZero() {
+		t.Fatal("job has no terminal timestamp")
+	}
+	if m.calls != 0 {
+		t.Fatal("executor must not run after a staging failure")
+	}
+}
+
 func TestRunnerCompileFailed(t *testing.T) {
 	j := newTestJob(t, inputWithMain(t))
 	m := &mockExecutor{archive: tarWith(map[string]string{"compile.log": "error"}), err: fmt.Errorf("%w: exit status 1", ErrCompileFailed)}

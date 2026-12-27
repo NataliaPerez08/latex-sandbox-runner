@@ -1,7 +1,15 @@
 #!/bin/sh
 set -eu
 umask 077
-mkdir -p /work/project /work/out /work/home
+mkdir -p /work/project /work/out /work/home /work/texconf
+export PATH=/usr/local/bin:/usr/bin:/bin
+# R4: paranoid TeX policy without losing TeX Live's tree definitions.
+# kpathsea honors the first assignment, so overrides precede the base config.
+{
+    printf 'shell_escape = f\nopenout_any = p\nopenin_any = p\nVARTEXFONTS = /tmp/texfonts\n'
+    cat /usr/share/texlive/texmf-dist/web2c/texmf.cnf
+} > /work/texconf/texmf.cnf
+export TEXMFCNF=/work/texconf
 export HOME=/work/home TEXMFVAR=/work/home/texmf-var TEXMFCONFIG=/work/home/texmf-config
 cp -R /input/. /work/project/
 # Reusable latexmk state from a previous compile of this document arrives
@@ -13,10 +21,18 @@ cp -R /input/. /work/project/
 # .run.xml are NOT taken from the client: they steer biber/biblatex and are
 # regenerated from the sources (SBXR-04/R4).
 for f in /work/project/output.*; do
-    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    [ -e "$f" ] || continue
     case "$(basename "$f")" in
         output.aux|output.fls|output.fdb_latexmk|output.toc|output.lof|output.lot|output.out|output.bbl)
-            mv "$f" /work/out/ && touch "/work/out/$(basename "$f")" ;;
+            if [ -f "$f" ] && [ ! -L "$f" ]; then
+                mv "$f" /work/out/ && touch "/work/out/$(basename "$f")"
+            else
+                rm -f -- "$f"
+            fi ;;
+        # Remove every other client-supplied output.* (including .bcf,
+        # .run.xml and symlinks): latexmk/biber would otherwise read them from
+        # the working directory even though they were not moved to /work/out.
+        *) rm -f -- "$f" ;;
     esac
 done
 cd /work/project

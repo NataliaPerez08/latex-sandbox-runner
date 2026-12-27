@@ -12,6 +12,8 @@ Servicio HTTP local/privado, solo stdlib, expuesto por `cmd/latex-api`. Escucha 
 | `GET` | `/v1/jobs/{id}/artifacts/{name}` | Descarga un artefacto como adjunto. |
 | `GET` | `/metrics` | Métricas Prometheus (solo token `admin`). |
 | `GET` | `/healthz` | Health check sin autenticación. |
+| `GET` | `/openapi.yaml` | Contrato OpenAPI 3.0.3 embebido (público). |
+| `GET` | `/docs` | Swagger UI sobre `/openapi.yaml`. |
 
 ## Autenticación
 
@@ -85,6 +87,27 @@ queue_depth
 ```
 
 No incluyen datos privados de documentos.
+
+## OpenAPI y Swagger UI
+
+El contrato de la API es un documento **OpenAPI 3.0.3** versionado en `internal/api/openapi.yaml`, embebido en el binario:
+
+| Ruta | Contenido |
+| --- | --- |
+| `GET /openapi.yaml` | La especificación completa (`application/yaml`), pública como `/healthz`: solo expone el contrato, nunca datos de tenants. |
+| `GET /docs` | Swagger UI con el botón *Try it out* habilitado; carga la especificación desde `/openapi.yaml`. |
+
+Los recursos de la UI (swagger-ui-dist `5.36.0`) vienen de un CDN fijado por versión: el navegador necesita Internet para renderizarla, pero `/openapi.yaml` queda disponible sin conexión para herramientas (generación de clientes, linters, Postman, Insomnia).
+
+```bash
+# Validar el contrato
+python -m openapi_spec_validator internal/api/openapi.yaml
+
+# Abrir la UI con el servicio en marcha
+xdg-open http://127.0.0.1:8080/docs
+```
+
+Las pruebas de `internal/api/openapi_test.go` verifican que la especificación se sirve y que **toda ruta registrada en el servidor aparece en el documento** (guarda contra desfases entre código y contrato).
 
 ## Referencia de código
 

@@ -1,0 +1,36 @@
+# gVisor root-en-VM (SBXR-03 Opción B). Validado en laboratorio VM 140, 2026-12-26.
+# Requiere: runsc + /usr/local/bin/gvisor-bin (release-20261123.1),
+# /etc/containers/containers.conf.d/99-runsc.conf y binario compilado con -gvisor-root.
+# NoNewPrivileges=yes se mantiene; CapabilityBoundingSet NO debe fijarse vacío
+# (Podman root necesita CAP_SETUID/CAP_SETGID para uid_map) y
+# ProtectControlGroups=yes se excluye (runsc escribe cgroup.subtree_control).
+[Unit]
+Description=LaTeX Sandbox Runner gVisor root-en-VM (%i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+User=root
+Group=root
+UMask=0077
+NoNewPrivileges=yes
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictRealtime=yes
+Restart=on-failure
+RestartSec=2
+# Flags de entorno: -addr, -jobs, -token-file, -image, -concurrency, -queue,
+# -rate, -quota, -retention, -cleanup-interval, -storage-budget-mib.
+# -gvisor-root es obligatorio: fail-closed si no se ejecuta como root con runsc.
+EnvironmentFile=/etc/latex-sandbox-runner/%i.env
+ExecStart=/usr/local/bin/latex-api -gvisor-root $FLAGS
+
+[Install]
+WantedBy=multi-user.target

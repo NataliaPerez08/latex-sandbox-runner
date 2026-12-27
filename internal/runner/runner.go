@@ -57,14 +57,14 @@ func (r *Runner) Run(ctx context.Context, job *Job) error {
 	_ = r.Jobs.Save(ctx, job)
 	staged, err := os.MkdirTemp(r.WorkDir, "latex-job-")
 	if err != nil {
-		return err
+		return failPrepare(ctx, r.Jobs, job, err)
 	}
 	defer os.RemoveAll(staged)
 	if !outside(job.Input, staged) {
-		return errors.New("temporary directory must be outside input")
+		return failPrepare(ctx, r.Jobs, job, errors.New("temporary directory must be outside input"))
 	}
 	if err := snapshot(job.Input, staged, job.RootFile); err != nil {
-		return err
+		return failPrepare(ctx, r.Jobs, job, err)
 	}
 	job.State = StateRunning
 	job.Started = time.Now()
@@ -101,6 +101,16 @@ func (r *Runner) Run(ctx context.Context, job *Job) error {
 	job.State = StateFailed
 	_ = r.Jobs.Save(ctx, job)
 	return execErr
+}
+
+// failPrepare makes staging failures (ENOSPC on WorkDir, bad input) terminal
+// and timestamped. Otherwise a job whose snapshot cannot be written would stay
+// in "preparing" forever and never be reclaimed by retention.
+func failPrepare(ctx context.Context, store JobStore, job *Job, err error) error {
+	job.State = StateFailed
+	job.Ended = time.Now()
+	_ = store.Save(ctx, job)
+	return err
 }
 
 // MemoryJobStore is an in-memory JobStore for single-process use.

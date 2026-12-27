@@ -1,0 +1,396 @@
+openapi: 3.0.3
+info:
+  title: LaTeX Sandbox Runner — Compile API
+  version: 1.0.0
+  description: |
+    API HTTP local/privada para compilar proyectos LaTeX en un sandbox aislado
+    (contenedor efímero rootless de Podman).
+
+    - Cada bearer token identifica un tenant; toda operación se autoriza contra él.
+    - Operaciones sobre trabajos de otro tenant devuelven 404 (se oculta su existencia).
+    - Los artefactos son contenido no confiable y se sirven siempre como adjuntos.
+
+    El servicio escucha por defecto en `127.0.0.1:8080`; no exponerlo públicamente.
+  license:
+    name: Apache-2.0
+    url: https://www.apache.org/licenses/LICENSE-2.0
+
+servers:
+  - url: http://127.0.0.1:8080
+    description: Servicio local por defecto
+
+tags:
+  - name: Jobs
+    description: Envío, consulta, cancelación y artefactos de trabajos de compilación.
+  - name: Operations
+    description: Salud y métricas del servicio.
+  - name: Meta
+    description: Descripción de la propia API.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/jobs:
+    post:
+      tags: [Jobs]
+      summary: Enviar un proyecto a compilar
+      description: |
+        Recibe el proyecto como `multipart/form-data`. Cada parte de archivo usa
+        como nombre la ruta relativa del archivo dentro del proyecto (se admiten
+        subdirectorios; `.git`, rutas absolutas y `..` se rechazan). El campo de
+        formulario opcional `rootFile` indica el archivo raíz por defecto `main.tex`.
+        Límites: 32 MiB de archivos, 40 MiB de cuerpo y 512 entradas.
+      operationId: submitJob
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: |
+            Clave de idempotencia, con alcance al tenant. Un reintento con la
+            misma clave devuelve el job existente (200) sin re-ejecutarlo.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                rootFile:
+                  type: string
+                  description: Ruta relativa del archivo raíz (por defecto `main.tex`).
+                  example: main.tex
+              additionalProperties:
+                type: string
+                format: binary
+                description: Archivo del proyecto; el nombre de la parte es su ruta relativa.
+      responses:
+        '202':
+          description: Trabajo aceptado y encolado.
+          headers:
+            Location:
+              description: URL del trabajo creado.
+              schema:
+                type: string
+                example: /v1/jobs/3f2b9c0d8a7e4b1c9d0e2f4a6b8c0d1e
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitAccepted'
+        '200':
+          description: Reintento idempotente; se devuelve el trabajo ya existente.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          description: Rate limit de envíos o cuota de trabajos activos del tenant excedidos.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: Cola de admisión llena.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '507':
+          description: Presupuesto de almacenamiento agotado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /v1/jobs/{id}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+    get:
+      tags: [Jobs]
+      summary: Consultar el estado de un trabajo
+      operationId: getJob
+      responses:
+        '200':
+          description: Vista pública del trabajo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Job'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Jobs]
+      summary: Cancelar un trabajo
+      description: |
+        Encola un `DELETE`: si el trabajo está en cola pasa a `cancelled`; si está
+        en ejecución se cancela el contenedor real y se responde `cancelling`.
+        Un trabajo ya terminado devuelve 409.
+      operationId: cancelJob
+      responses:
+        '200':
+          description: |
+            Trabajo cancelado (vista completa, estado `cancelled`) o cancelación
+            en curso (`{"id": ..., "state": "cancelling"}`).
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Job'
+                  - $ref: '#/components/schemas/CancelAccepted'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: El trabajo ya terminó (succeeded, failed, timed_out o cancelled).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/jobs/{id}/artifacts/{name}:
+    parameters:
+      - $ref: '#/components/parameters/JobId'
+      - name: name
+        in: path
+        required: true
+        description: Nombre del artefacto (allowlist estricta).
+        schema:
+          type: string
+          enum:
+            - output.pdf
+            - output.log
+            - output.synctex.gz
+            - compile.log
+            - output.aux
+            - output.fls
+            - output.fdb_latexmk
+            - output.toc
+            - output.lof
+            - output.lot
+            - output.out
+            - output.bbl
+            - output.blg
+            - output.bcf
+            - output.run.xml
+    get:
+      tags: [Jobs]
+      summary: Descargar un artefacto
+      description: |
+        Sirve el artefacto como adjunto (`application/octet-stream`,
+        `Content-Disposition: attachment`) con `X-Content-Type-Options: nosniff`.
+        El cliente debe tratar el contenido como no confiable.
+      operationId: getArtifact
+      responses:
+        '200':
+          description: Contenido del artefacto.
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              example: attachment; filename="output.pdf"
+            X-Content-Type-Options:
+              schema:
+                type: string
+                enum: [nosniff]
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /metrics:
+    get:
+      tags: [Operations]
+      summary: Métricas Prometheus
+      description: |
+        Contadores operativos sin datos de documentos. Requiere un token con
+        rol `admin` (tercer campo `admin` en el token-file); otros tokens válidos
+        reciben 403.
+      operationId: getMetrics
+      responses:
+        '200':
+          description: Exposición en formato Prometheus.
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # TYPE jobs_total counter
+                jobs_total{tenant="alpha",state="succeeded"} 3
+                # TYPE queue_depth gauge
+                queue_depth 0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Token válido sin rol admin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /healthz:
+    get:
+      tags: [Operations]
+      summary: Health check
+      security: []
+      operationId: health
+      responses:
+        '200':
+          description: Servicio vivo.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+
+  /openapi.yaml:
+    get:
+      tags: [Meta]
+      summary: Este documento OpenAPI
+      security: []
+      operationId: getOpenAPI
+      responses:
+        '200':
+          description: Especificación OpenAPI 3.0 en YAML.
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+  /docs:
+    get:
+      tags: [Meta]
+      summary: Swagger UI
+      description: |
+        Interfaz Swagger UI que carga `/openapi.yaml`. Los recursos de la UI
+        provienen de un CDN fijado por versión: el navegador necesita Internet,
+        aunque `/openapi.yaml` permanece disponible sin conexión para herramientas.
+      security: []
+      operationId: getDocs
+      responses:
+        '200':
+          description: Página HTML de Swagger UI.
+          content:
+            text/html:
+              schema:
+                type: string
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Token de portador emitido en el token-file (`-token-file`).
+
+  parameters:
+    JobId:
+      name: id
+      in: path
+      required: true
+      description: Identificador hexadecimal aleatorio del trabajo (32 caracteres).
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{32}$'
+
+  responses:
+    BadRequest:
+      description: Subida inválida (nombre de archivo, tamaño, `rootFile` o raíz ausente).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Token ausente o inválido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Trabajo o artefacto inexistente, o perteneciente a otro tenant.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Error interno del servidor.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Job:
+      type: object
+      description: Vista pública del estado de un trabajo.
+      required: [id, state, created_at]
+      properties:
+        id:
+          type: string
+          example: 3f2b9c0d8a7e4b1c9d0e2f4a6b8c0d1e
+        tenant:
+          type: string
+          description: Tenant propietario (omitido si está vacío).
+          example: alpha
+        state:
+          type: string
+          enum: [queued, preparing, running, succeeded, failed, timed_out, cancelled]
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          description: Omitido hasta que el trabajo empieza a ejecutarse.
+        ended_at:
+          type: string
+          format: date-time
+          description: Omitido mientras el trabajo no es terminal.
+        error:
+          type: string
+          description: Motivo del fallo, si aplica.
+    SubmitAccepted:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          example: 3f2b9c0d8a7e4b1c9d0e2f4a6b8c0d1e
+    CancelAccepted:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum: [cancelling]
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          example: job not found
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]

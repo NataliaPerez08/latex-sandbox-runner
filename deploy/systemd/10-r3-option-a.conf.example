@@ -1,0 +1,36 @@
+# R3 — Excepción de NoNewPrivileges (SBXR-03): Opción A
+
+**Solo si la Opción B falla en laboratorio.** No aplicar sin aceptación escrita del propietario y sin registrar alcance, motivo y riesgo.
+
+Instalar como `/etc/systemd/system/latex-sandbox-runner@latex-api.service.d/10-r3-option-a.conf` en ventana autorizada.
+
+```ini
+[Service]
+# Excepción: newuidmap/newgidmap (setuid) necesitan elevar para el mapeo
+# multi-UID de Podman rootless. Motivo histórico: CP-001, "newuidmap
+# Operation not permitted".
+NoNewPrivileges=no
+
+# Compensaciones: la unidad ya aplica ProtectSystem=full,
+# ProtectKernelTunables/Modules/ControlGroups/Clock/Hostname, LockPersonality,
+# RestrictRealtime y CapabilityBoundingSet vacío (ver unidad base).
+# Restringir además la superficie de escritura si se valida:
+# ReadWritePaths=/var/lib/latex-sandbox-runner
+#
+# NO añadir RestrictSUIDSGID=yes: rompería newuidmap.
+
+# Endurecimiento adicional validado solo en laboratorio:
+# ProtectProc=invisible
+# ProcSubset=pid
+```
+
+## Obligaciones si se adopta la Opción A
+
+1. Aceptación escrita: alcance (Worker de compilación), motivo (mapeo rootless), riesgo (setuid accesible desde el proceso del Runner).
+2. Mantener la unidad desplegada idéntica al repo; el playbook falla si `NoNewPrivileges` no coincide con lo esperado.
+3. Vigilar `newuidmap` en `auditd`/`journalctl` y revisar cambios de setuid en el host.
+4. Reabrir R3 al actualizar Podman: la Opción B debe reintentarse en cada actualización mayor.
+
+## Rollback
+
+Eliminar el drop-in, `systemctl daemon-reload` y reiniciar el servicio en ventana autorizada. La unidad base vuelve a `NoNewPrivileges=yes`.

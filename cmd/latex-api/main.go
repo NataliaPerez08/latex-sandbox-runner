@@ -36,6 +36,7 @@ func run() error {
 	retention := flag.Duration("retention", 24*time.Hour, "delete finished jobs older than this (0 = disabled)")
 	cleanupInterval := flag.Duration("cleanup-interval", 5*time.Minute, "interval between retention scans (0 = 5m default when retention enabled)")
 	storageBudget := flag.Int64("storage-budget-mib", 10240, "max MiB reserved for job directories (0 = unlimited)")
+	gvisorRoot := flag.Bool("gvisor-root", false, "opt-in root-en-VM with gVisor (runsc); fail-closed, requires root and runsc")
 	flag.Parse()
 	tokens, admins, err := loadTokens(*tokenFile)
 	if err != nil {
@@ -43,9 +44,12 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	executor := &runner.PodmanExecutor{}
+	executor := &runner.PodmanExecutor{GVisorRoot: *gvisorRoot}
 	if err := executor.Preflight(ctx); err != nil {
 		return err
+	}
+	if *gvisorRoot {
+		log.Printf("gVisor root-en-VM mode enabled (runsc enforced; root without gVisor is rejected)")
 	}
 	if err := os.MkdirAll(*jobsDir, 0700); err != nil {
 		return err

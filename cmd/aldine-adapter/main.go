@@ -202,6 +202,7 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	runnerTok := runnerToken(identityFrom(r), a.token)
 
 	start := time.Now()
 	tmp, err := os.MkdirTemp("", "aldine-compile-")
@@ -215,14 +216,14 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jobID, err := a.submit(r.Context(), tmp, rootFile)
+	jobID, err := a.submit(r.Context(), runnerTok, tmp, rootFile)
 	if err != nil {
 		badRequest(w, fmt.Errorf("sandbox submit failed: %v", err))
 		return
 	}
 	a.setJob(absDir, jobID)
 	defer a.delJob(absDir, jobID)
-	state, err := a.wait(r.Context(), jobID)
+	state, err := a.wait(r.Context(), runnerTok, jobID)
 	if err != nil {
 		badRequest(w, fmt.Errorf("sandbox job failed: %v", err))
 		return
@@ -237,9 +238,9 @@ func (a *adapter) handleCompile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := func(name string) string { return path.Join(rootDir, outSubdir, name) }
-	pdf, _ := a.fetchArtifact(jobID, "output.pdf")
-	logB, _ := a.fetchArtifact(jobID, "output.log")
-	syn, _ := a.fetchArtifact(jobID, "output.synctex.gz")
+	pdf, _ := a.fetchArtifact(runnerTok, jobID, "output.pdf")
+	logB, _ := a.fetchArtifact(runnerTok, jobID, "output.log")
+	syn, _ := a.fetchArtifact(runnerTok, jobID, "output.synctex.gz")
 	var logText string
 	if logB != nil {
 		if err := os.WriteFile(filepath.Join(outAbs, base+".log"), logB, 0o660); err != nil {
@@ -368,7 +369,7 @@ func snapshotProject(absDir, dst string) error {
 }
 
 // submit uploads the snapshot dir to the compile API and returns the job ID.
-func (a *adapter) submit(ctx context.Context, dir, rootFile string) (string, error) {
+func (a *adapter) submit(ctx context.Context, tok, dir, rootFile string) (string, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	if rootFile != "main.tex" {
@@ -409,7 +410,7 @@ func (a *adapter) submit(ctx context.Context, dir, rootFile string) (string, err
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -433,7 +434,7 @@ func (a *adapter) submit(ctx context.Context, dir, rootFile string) (string, err
 }
 
 // wait polls the job until it reaches a terminal state.
-func (a *adapter) wait(ctx context.Context, jobID string) (string, error) {
+func (a *adapter) wait(ctx context.Context, tok, jobID string) (string, error) {
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
 	for {
@@ -444,7 +445,7 @@ func (a *adapter) wait(ctx context.Context, jobID string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		req.Header.Set("Authorization", "Bearer "+a.token)
+		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			return "", err
@@ -471,12 +472,12 @@ func (a *adapter) wait(ctx context.Context, jobID string) (string, error) {
 	}
 }
 
-func (a *adapter) fetchArtifact(jobID, name string) ([]byte, error) {
+func (a *adapter) fetchArtifact(tok, jobID, name string) ([]byte, error) {
 	req, err := http.NewRequest("GET", a.apiURL+"/v1/jobs/"+jobID+"/artifacts/"+name, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token)
+	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
@@ -510,7 +511,7 @@ func (a *adapter) handleStop(w http.ResponseWriter, r *http.Request) {
 	if jobID != "" {
 		req, err := http.NewRequestWithContext(r.Context(), "DELETE", a.apiURL+"/v1/jobs/"+jobID, nil)
 		if err == nil {
-			req.Header.Set("Authorization", "Bearer "+a.token)
+			req.Header.Set("Authorization", "Bearer "+runnerToken(identityFrom(r), a.token))
 			if resp, err := http.DefaultClient.Do(req); err == nil {
 				resp.Body.Close()
 				stopped = 1

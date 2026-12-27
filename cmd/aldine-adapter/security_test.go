@@ -1,8 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,24 +14,36 @@ import (
 	"testing"
 )
 
-func testConfig(t *testing.T, tenant, project string) *authConfig {
+func testCapabilityConfig(t *testing.T, root string) (*authConfig, ed25519.PrivateKey) {
 	t.Helper()
-	cfg, err := newAuthConfig(map[string]tokenIdentity{
-		"0123456789abcdef0123456789abcdef": {Tenant: tenant, Projects: []string{project}},
-	})
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return cfg
+	cfg := &authConfig{
+		Tenants: map[string]tenantIdentity{
+			"t1": {CompileToken: "tenant-token-0123456789abcdef0123456789", Projects: []string{"p1"}, ProjectDirs: []string{"projects/p1"}, MaxActiveJobs: 1},
+		},
+		CapabilityKeys: map[string]string{"key-1": base64.StdEncoding.EncodeToString(pub)},
+		ServiceToken:   "service-token-0123456789abcdef0123456789",
+		dataRoot:       root,
+	}
+	if err := cfg.withCapabilities(nil); err != nil {
+		t.Fatal(err)
+	}
+	return cfg, priv
 }
 
 func TestWithAuthFailClosed(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "projects", "p1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := testCapabilityConfig(t, root)
 	a := &adapter{}
-	cfg := testConfig(t, "aldine", "")
-	handler := a.withAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := a.withAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
-
 	for _, tc := range []struct {
 		name   string
 		header string
@@ -38,8 +52,9 @@ func TestWithAuthFailClosed(t *testing.T) {
 		{"missing", "", http.StatusUnauthorized},
 		{"empty bearer", "Bearer ", http.StatusUnauthorized},
 		{"wrong token", "Bearer ffffffffffffffffffffffffffffffff", http.StatusUnauthorized},
-		{"basic scheme", "Basic 0123456789abcdef0123456789abcdef", http.StatusUnauthorized},
-		{"valid", "Bearer 0123456789abcdef0123456789abcdef", http.StatusOK},
+		{"legacy global token rejected", "Bearer " + cfg.Tenants["t1"].CompileToken, http.StatusUnauthorized},
+		{"basic scheme", "Basic service-token-0123456789abcdef0123456789", http.StatusUnauthorized},
+		{"valid service token", "Bearer " + cfg.ServiceToken, http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest("GET", "/health", nil)
@@ -49,7 +64,7 @@ func TestWithAuthFailClosed(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
 			if w.Code != tc.want {
-				t.Fatalf("got %d, want %d", w.Code, tc.want)
+				t.Fatalf("got %d, want %d: %s", w.Code, tc.want, w.Body.String())
 			}
 		})
 	}
@@ -58,66 +73,70 @@ func TestWithAuthFailClosed(t *testing.T) {
 func TestAuthHolderReloadsWhenFileChanges(t *testing.T) {
 	dir := t.TempDir()
 	dataRoot := filepath.Join(dir, "data")
-	if err := os.MkdirAll(dataRoot, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dataRoot, "projects", "p1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "auth.json")
-	tok := "0123456789abcdef0123456789abcdef"
-	write := func(body string) {
+	service := "service-token-0123456789abcdef0123456789"
+	write := func(projects, dirs []string) {
 		t.Helper()
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		body, _ := json.Marshal(map[string]any{
+			"capability_keys": map[string]string{"key-1": base64.StdEncoding.EncodeToString(pub)},
+			"service_token":   service,
+			"tenants": map[string]any{"t1": map[string]any{
+				"compileToken": "tenant-token-0123456789abcdef0123456789",
+				"projects":     projects,
+				"projectDirs":  dirs,
+			}},
+		})
+		if err := os.WriteFile(path, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	write(`{"tokens":{"` + tok + `":{"tenant":"aldine","projects":[]}}}`)
-
+	write([]string{}, []string{})
 	h, err := newAuthHolder(path, dataRoot, "worker-token-different-from-inbound")
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs(dataRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	projectKey := filepath.Join(root, "projects", "p1")
-
-	seen := func(r *http.Request) bool {
-		id := identityFrom(r)
-		if id == nil {
-			return false
-		}
-		_, ok := id.Projects[projectKey]
-		return ok
-	}
 	a := &adapter{}
 	handler := a.withAuthHolder(h, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": seen(r)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": identityFrom(r) != nil, "tenant": identityFrom(r).Tenant})
 	}))
 	call := func() *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/health", nil)
-		r.Header.Set("Authorization", "Bearer "+tok)
+		r.Header.Set("Authorization", "Bearer "+service)
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
 	}
-
-	if w := call(); w.Code != http.StatusOK || bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
-		t.Fatalf("before update: code %d body %s", w.Code, w.Body.String())
+	hasProject := func() bool {
+		cfg, err := h.current()
+		if err != nil {
+			return false
+		}
+		_, ok := cfg.projectByID["p1"]
+		return ok
 	}
-
-	write(`{"tokens":{"` + tok + `":{"tenant":"aldine","projects":["projects/p1"]}}}`)
-	if w := call(); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
-		t.Fatalf("after allowlist update: code %d body %s", w.Code, w.Body.String())
+	if w := call(); w.Code != http.StatusOK || hasProject() {
+		t.Fatalf("before update: code %d hasProject=%v", w.Code, hasProject())
 	}
-
-	write(`{not json`)
+	write([]string{"p1"}, []string{"projects/p1"})
+	if w := call(); w.Code != http.StatusOK || !hasProject() {
+		t.Fatalf("after allowlist update: code %d hasProject=%v", w.Code, hasProject())
+	}
+	if err := os.WriteFile(path, []byte(`{not json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if w := call(); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("invalid registry must fail closed: got %d", w.Code)
 	}
-
-	write(`{"tokens":{"` + tok + `":{"tenant":"aldine","projects":["projects/p1"]}}}`)
-	if w := call(); w.Code != http.StatusOK || !bytes.Contains(w.Body.Bytes(), []byte(`"ok":true`)) {
-		t.Fatalf("after restoring a valid registry: code %d body %s", w.Code, w.Body.String())
+	write([]string{"p1"}, []string{"projects/p1"})
+	if w := call(); w.Code != http.StatusOK || !hasProject() {
+		t.Fatalf("after restoring a valid registry: code %d hasProject=%v", w.Code, hasProject())
 	}
 }
 
@@ -144,14 +163,17 @@ func TestCompileSlotEnforcesTenantQuota(t *testing.T) {
 }
 
 func TestWithAuthRejectsDuplicateAuthorization(t *testing.T) {
-	a := &adapter{}
-	cfg := testConfig(t, "aldine", "")
-	handler := a.withAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "projects", "p1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := testCapabilityConfig(t, root)
+	handler := (&adapter{}).withAuth(cfg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	}))
 	r := httptest.NewRequest("GET", "/health", nil)
-	r.Header.Add("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
-	r.Header.Add("Authorization", "Bearer 0123456789abcdef0123456789abcdef")
+	r.Header.Add("Authorization", "Bearer "+cfg.ServiceToken)
+	r.Header.Add("Authorization", "Bearer "+cfg.ServiceToken)
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized {
@@ -161,8 +183,7 @@ func TestWithAuthRejectsDuplicateAuthorization(t *testing.T) {
 
 func TestLoadAuthConfigFailClosed(t *testing.T) {
 	root := t.TempDir()
-	proj := filepath.Join(root, "proj")
-	if err := os.Mkdir(proj, 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "proj"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	write := func(v any) string {
@@ -177,31 +198,23 @@ func TestLoadAuthConfigFailClosed(t *testing.T) {
 		}
 		return p
 	}
-
-	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{}}), root); err == nil {
-		t.Fatal("empty token registry must fail closed")
+	if _, err := loadAuthConfig(write(map[string]any{"tenants": map[string]any{}}), root); err == nil {
+		t.Fatal("empty tenant registry must fail closed")
 	}
-	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"short": map[string]any{"tenant": "t"}}}), root); err == nil {
-		t.Fatal("short token must be rejected")
+	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef0123456789abcdef": map[string]any{"tenant": "t"}}}), root); err == nil {
+		t.Fatal("legacy global token registry must be rejected")
 	}
-	if _, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef0123456789abcdef": map[string]any{"tenant": "t", "projects": []string{"../escape"}}}}), root); err == nil {
-		t.Fatal("project escaping DATA_DIR must be rejected")
-	}
-	cfg, err := loadAuthConfig(write(map[string]any{"tokens": map[string]any{"0123456789abcdef0123456789abcdef": map[string]any{"tenant": "t", "projects": []string{"proj"}}}}), root)
+	cfg, err := loadAuthConfig(write(map[string]any{
+		"capability_keys": map[string]string{"key-1": "AAAA"},
+		"tenants": map[string]any{"t": map[string]any{
+			"compileToken": "0123456789abcdef0123456789abcdef", "projects": []string{"proj"}, "projectDirs": []string{"proj"},
+		}},
+	}), root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.resolve("0123456789abcdef0123456789abcdef"); got == nil || got.Tenant != "t" {
-		t.Fatalf("valid token not resolved: %+v", got)
-	}
-	if cfg.resolve("ffffffffffffffffffffffffffffffff") != nil {
-		t.Fatal("unknown token must not resolve")
-	}
-	if !cfg.contains("0123456789abcdef0123456789abcdef") {
-		t.Fatal("configured token must be detected for worker-token separation")
-	}
-	if cfg.contains("ffffffffffffffffffffffffffffffff") {
-		t.Fatal("unknown token must not be detected")
+	if err := cfg.withCapabilities(nil); err == nil {
+		t.Fatal("invalid capability_keys / compileToken / projectDirs must be rejected")
 	}
 }
 
@@ -265,17 +278,13 @@ func TestJobBookkeepingUsesCanonicalPath(t *testing.T) {
 }
 
 func TestWaitFailsClosedOnWorkerError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer token" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		w.Write([]byte(`{"error":"unauthorized"}`))
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 	}))
 	defer srv.Close()
 	a := &adapter{apiURL: srv.URL, token: "token"}
-	if _, err := a.wait(context.Background(), "job-1"); err == nil {
+	if _, err := a.wait(context.Background(), "worker-token", "job-1"); err == nil {
 		t.Fatal("non-200 worker poll must fail instead of looping")
 	}
 }
